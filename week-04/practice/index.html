@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>딸기 모으기 (연습 게임)</title>
+<style>
+  body {
+    margin: 0;
+    background: #1d1f2b;
+    color: #eee;
+    font-family: sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  canvas {
+    margin-top: 16px;
+    border: 2px solid #444;
+    image-rendering: pixelated;
+  }
+  p { margin: 8px; }
+</style>
+</head>
+<body>
+<canvas id="game" width="800" height="448"></canvas>
+<p>← → 움직이기 · 스페이스 점프 (공중에서 한 번 더) · 벽에 붙어서 스페이스 = 벽 점프 · R 다시 하기</p>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// 화면은 400×224 로 그리고 2배로 키워서 보여 준다
+const SCALE = 2;
+const W = 400;
+const H = 224;
+const TILE = 16;
+const FRAME = 32;
+
+// ---------- 에셋 불러오기 ----------
+// 그림: assets/images, 소리: assets/sounds
+// index.html 을 두 번 눌러 열면 fetch 로 drop.json 을 읽을 수 없어서, 프레임 정보는 여기에 적어 둔다
+const ANIMS = {
+  'idle':        { file: 'ninja-frog_idle.png',        frames: 11, fps: 20, loop: true },
+  'run':         { file: 'ninja-frog_run.png',         frames: 12, fps: 20, loop: true },
+  'jump':        { file: 'ninja-frog_jump.png',        frames: 1,  fps: 20, loop: true },
+  'double-jump': { file: 'ninja-frog_double-jump.png', frames: 6,  fps: 20, loop: true },
+  'fall':        { file: 'ninja-frog_fall.png',        frames: 1,  fps: 10, loop: true },
+  'wall-jump':   { file: 'ninja-frog_wall-jump.png',   frames: 5,  fps: 20, loop: true },
+  'hit':         { file: 'ninja-frog_hit.png',         frames: 7,  fps: 20, loop: false },
+  // 딸기는 drop.json 기준 한 칸이 13×16 이다 (개구리는 32×32)
+  'spin':        { file: 'strawberry_spin.png',        frames: 17, fps: 12, loop: true, fw: 13, fh: 16 },
+};
+const IMAGE_FILES = [
+  ...Object.values(ANIMS).map(a => a.file),
+  'terrain-tileset.png',
+  'blue-pattern-background.png',
+];
+const images = {};
+const loadErrors = [];
+
+function loadImage(name) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => { images[name] = img; resolve(); };
+    img.onerror = () => reject(name);
+    img.src = 'assets/images/' + name;
+  });
+}
+
+function loadSound(name) {
+  const sound = new Audio('assets/sounds/' + name);
+  sound.onerror = () => loadErrors.push(name);
+  return sound;
+}
+
+const sounds = {
+  jump: loadSound('jump.wav'),
+  coin: loadSound('coin.wav'),
+  bgm: loadSound('stage-1.ogg'),
+};
+sounds.bgm.loop = true;
+sounds.bgm.volume = 0.4;
+
+function playSound(name) {
+  const sound = sounds[name];
+  sound.currentTime = 0;
+  sound.play().catch(() => {});
+}
+
+// 브라우저는 키를 누르기 전에는 소리를 못 내게 막아서, 첫 키에 음악을 켠다
+let musicStarted = false;
+function startMusic() {
+  if (musicStarted) return;
+  musicStarted = true;
+  sounds.bgm.play().catch(() => {});
+}
+
+// ---------- 맵 ----------
+// # 땅, S 딸기, P 시작 위치
+const LEVEL = [
+  '                         ',
+  '                         ',
+  '            S            ',
+  '           ###        S  ',
+  '  S                 #### ',
+  ' ###                     ',
+  '             S           ',
+  '       S    ###          ',
+  '      ###          S     ',
+  '                  ###    ',
+  '  P        S             ',
+  '                     S   ',
+  '#########   ######  #####',
+  '#########   ######  #####',
+];
+const ROWS = LEVEL.length;
+const COLS = LEVEL[0].length;
+
+// 지형 타일셋에서 풀 덮인 흙 덩어리(3×3칸)가 있는 곳
+const TERRAIN_X = 96;
+const TERRAIN_Y = 0;
+
+let solid = [];
+let berries = [];
+let spawn = { x: 0, y: 0 };
+
+function solidAt(c, r) {
+  if (c < 0 || c >= COLS) return true;   // 화면 양옆은 벽
+  if (r < 0 || r >= ROWS) return false;
+  return solid[r][c];
+}
+
+// ---------- 개구리 ----------
+const GRAVITY = 900;
+const SPEED = 110;
+const JUMP = 290;
+const MAX_FALL = 400;
+const WALL_FALL = 60;
+
+const player = {
+  x: 0, y: 0, w: 18, h: 26,
+  vx: 0, vy: 0,
+  onGround: false, canDouble: false,
+  wall: 0, kick: 0, doubleT: 0, hitT: 0,
+  face: 1, anim: 'idle', animT: 0,
+};
+
+let score = 0;
+let won = false;
+let time = 0;
+const keys = {};
+let pressed = {};
+
+function reset() {
+  solid = [];
+  berries = [];
+  for (let r = 0; r < ROWS; r++) {
+    solid.push([]);
+    for (let c = 0; c < COLS; c++) {
+      const ch = LEVEL[r][c];
+      solid[r].push(ch === '#');
+      if (ch === 'S') berries.push({ x: c * TILE, y: r * TILE, got: false });
+      if (ch === 'P') spawn = { x: c * TILE + (TILE - player.w) / 2, y: (r + 1) * TILE - player.h };
+    }
+  }
+  score = 0;
+  won = false;
+  respawn();
+  player.hitT = 0;
+}
+
+function respawn() {
+  const p = player;
+  p.x = spawn.x;
+  p.y = spawn.y;
+  p.vx = 0;
+  p.vy = 0;
+  p.kick = 0;
+  p.hitT = ANIMS['hit'].frames / ANIMS['hit'].fps;
+  setAnim('hit');
+}
+
+function setAnim(name) {
+  if (player.anim !== name) {
+    player.anim = name;
+    player.animT = 0;
+  }
+}
+
+function collides() {
+  const p = player;
+  const c0 = Math.floor(p.x / TILE);
+  const c1 = Math.floor((p.x + p.w - 0.01) / TILE);
+  const r0 = Math.floor(p.y / TILE);
+  const r1 = Math.floor((p.y + p.h - 0.01) / TILE);
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      if (solidAt(c, r)) return true;
+    }
+  }
+  return false;
+}
+
+function moveX(dx) {
+  const p = player;
+  p.x += dx;
+  if (!collides()) return;
+  if (dx > 0) p.x = Math.floor((p.x + p.w) / TILE) * TILE - p.w;
+  else p.x = (Math.floor(p.x / TILE) + 1) * TILE;
+  p.vx = 0;
+}
+
+function moveY(dy) {
+  const p = player;
+  p.y += dy;
+  p.onGround = false;
+  if (!collides()) return;
+  if (dy > 0) {
+    p.y = Math.floor((p.y + p.h) / TILE) * TILE - p.h;
+    p.onGround = true;
+  } else {
+    p.y = (Math.floor(p.y / TILE) + 1) * TILE;
+  }
+  p.vy = 0;
+}
+
+function touchingWall(dir) {
+  const p = player;
+  const x = dir > 0 ? p.x + p.w : p.x - 1;
+  const c = Math.floor(x / TILE);
+  return solidAt(c, Math.floor((p.y + 2) / TILE)) || solidAt(c, Math.floor((p.y + p.h - 2) / TILE));
+}
+
+// ---------- 매 프레임 ----------
+function update(dt) {
+  time += dt;
+  const p = player;
+  p.animT += dt;
+  if (won) return;
+
+  // 떨어진 뒤 아파하는 동안은 못 움직인다
+  if (p.hitT > 0) {
+    p.hitT -= dt;
+    return;
+  }
+
+  const dir = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
+  if (p.kick > 0) {
+    p.kick -= dt;
+  } else {
+    p.vx = dir * SPEED;
+    if (dir) p.face = dir;
+  }
+
+  p.wall = 0;
+  if (!p.onGround && p.vy > 0 && dir !== 0 && touchingWall(dir)) p.wall = dir;
+
+  if (pressed.Space) {
+    if (p.onGround) {
+      p.vy = -JUMP;
+      p.canDouble = true;
+      playSound('jump');
+    } else if (p.wall) {
+      p.vy = -JUMP;
+      p.vx = -p.wall * SPEED * 1.3;
+      p.kick = 0.18;
+      p.face = -p.wall;
+      p.canDouble = true;
+      playSound('jump');
+    } else if (p.canDouble) {
+      p.vy = -JUMP * 0.9;
+      p.canDouble = false;
+      p.doubleT = ANIMS['double-jump'].frames / ANIMS['double-jump'].fps;
+      playSound('jump');
+    }
+  }
+
+  p.vy = Math.min(p.vy + GRAVITY * dt, p.wall ? WALL_FALL : MAX_FALL);
+  moveX(p.vx * dt);
+  moveY(p.vy * dt);
+  p.doubleT -= dt;
+
+  if (p.wall) setAnim('wall-jump');
+  else if (!p.onGround) setAnim(p.doubleT > 0 ? 'double-jump' : p.vy < 0 ? 'jump' : 'fall');
+  else setAnim(dir ? 'run' : 'idle');
+
+  if (p.y > H + FRAME) respawn();
+
+  for (const b of berries) {
+    if (b.got) continue;
+    const bx = b.x + TILE / 2;
+    const by = b.y + TILE / 2;
+    if (bx > p.x - 6 && bx < p.x + p.w + 6 && by > p.y - 6 && by < p.y + p.h + 6) {
+      b.got = true;
+      score++;
+      playSound('coin');
+      if (score === berries.length) won = true;
+    }
+  }
+}
+
+function frameOf(anim, t) {
+  const a = ANIMS[anim];
+  const n = Math.floor(t * a.fps);
+  return a.loop ? n % a.frames : Math.min(n, a.frames - 1);
+}
+
+function drawFrame(anim, t, x, y, flip) {
+  const a = ANIMS[anim];
+  const fw = a.fw || FRAME;
+  const fh = a.fh || FRAME;
+  ctx.save();
+  if (flip) {
+    ctx.translate(Math.round(x) + fw, Math.round(y));
+    ctx.scale(-1, 1);
+  } else {
+    ctx.translate(Math.round(x), Math.round(y));
+  }
+  ctx.drawImage(images[a.file], frameOf(anim, t) * fw, 0, fw, fh, 0, 0, fw, fh);
+  ctx.restore();
+}
+
+function draw() {
+  ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+
+  // 배경: 64×64 무늬를 깔고 천천히 아래로 흘린다
+  const bg = images['blue-pattern-background.png'];
+  const off = Math.floor((time * 15) % 64);
+  for (let y = -64; y < H; y += 64) {
+    for (let x = 0; x < W; x += 64) ctx.drawImage(bg, x, y + off);
+  }
+
+  // 땅: 옆 칸이 비었는지 보고 모서리·가운데 타일을 고른다
+  const terrain = images['terrain-tileset.png'];
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (!solid[r][c]) continue;
+      const left = solidAt(c - 1, r);
+      const right = solidAt(c + 1, r);
+      const up = solidAt(c, r - 1);
+      const down = solidAt(c, r + 1);
+      const tx = !left && right ? 0 : left && !right ? 2 : 1;
+      const ty = !up ? 0 : down ? 1 : 2;
+      ctx.drawImage(terrain, TERRAIN_X + tx * TILE, TERRAIN_Y + ty * TILE, TILE, TILE, c * TILE, r * TILE, TILE, TILE);
+    }
+  }
+
+  for (const b of berries) {
+    // 13×16 딸기를 16×16 칸 가운데에 그린다
+    if (!b.got) drawFrame('spin', time, b.x + (TILE - ANIMS.spin.fw) / 2, b.y + (TILE - ANIMS.spin.fh) / 2, false);
+  }
+
+  const p = player;
+  drawFrame(p.anim, p.animT, p.x - (FRAME - p.w) / 2, p.y - (FRAME - p.h), p.face < 0);
+
+  // 글자는 2배로 키우지 않고 그린다
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.font = 'bold 20px sans-serif';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('딸기 ' + score + ' / ' + berries.length, 16, 32);
+  if (!musicStarted) ctx.fillText('아무 키나 누르면 음악이 나와요', 16, 60);
+  if (won) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+    ctx.fillRect(0, 170, canvas.width, 100);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 32px sans-serif';
+    ctx.fillText('딸기를 다 모았어요!  R 로 다시 하기', 150, 232);
+  }
+  if (loadErrors.length) {
+    ctx.fillStyle = '#ff6b6b';
+    ctx.font = 'bold 16px sans-serif';
+    ctx.fillText('소리를 못 불러왔어요: ' + loadErrors.join(', '), 16, canvas.height - 16);
+  }
+}
+
+// ---------- 키 ----------
+addEventListener('keydown', e => {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+  startMusic();
+  keys[e.code] = true;
+  if (!e.repeat) pressed[e.code] = true;
+  if (e.code === 'KeyR') reset();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ---------- 시작 ----------
+let last = 0;
+function loop(now) {
+  const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 0;
+  last = now;
+  update(dt);
+  pressed = {};
+  draw();
+  requestAnimationFrame(loop);
+}
+
+Promise.all(IMAGE_FILES.map(loadImage))
+  .then(() => {
+    reset();
+    requestAnimationFrame(loop);
+  })
+  .catch(name => {
+    ctx.fillStyle = '#ff6b6b';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText('그림을 못 불러왔어요: assets/images/' + name, 16, 40);
+  });
+</script>
+</body>
+</html>
