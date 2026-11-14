@@ -96,20 +96,20 @@ function startMusic() {
 }
 
 // ---------- 맵 ----------
-// # 땅, S 딸기, P 시작 위치
+// # 땅, P 시작 위치 (딸기는 reset 할 때 무작위로 뿌린다)
 const LEVEL = [
   '                         ',
   '                         ',
-  '            S            ',
-  '           ###        S  ',
-  '  S                 #### ',
+  '                         ',
+  '           ###           ',
+  '                    #### ',
   ' ###                     ',
-  '             S           ',
-  '       S    ###          ',
-  '      ###          S     ',
+  '                         ',
+  '            ###          ',
+  '      ###                ',
   '                  ###    ',
-  '  P        S             ',
-  '                     S   ',
+  '  P                      ',
+  '                         ',
   '#########   ######  #####',
   '#########   ######  #####',
 ];
@@ -160,14 +160,56 @@ function reset() {
     for (let c = 0; c < COLS; c++) {
       const ch = LEVEL[r][c];
       solid[r].push(ch === '#');
-      if (ch === 'S') berries.push({ x: c * TILE, y: r * TILE, got: false });
-      if (ch === 'P') spawn = { x: c * TILE + (TILE - player.w) / 2, y: (r + 1) * TILE - player.h };
+      if (ch === 'P') spawn = { x: c * TILE + (TILE - player.w) / 2, y: (r + 1) * TILE - player.h, c, r };
     }
   }
+  scatterBerries();
   score = 0;
   won = false;
   respawn();
   player.hitT = 0;
+}
+
+// ---------- 딸기 뿌리기 ----------
+const BERRY_COUNT = 15;
+const BERRY_REACH = 3;   // 땅이나 발판 위로 몇 칸까지 딸기를 둘지 (점프로 닿는 높이)
+
+// 딸기를 둘 수 있는 빈칸: 아래 3칸 안에 밟을 땅이 있고, 맨 위 두 줄(점수 글자 자리)과 시작 위치 근처는 뺀다
+function berrySpots() {
+  const spots = [];
+  for (let r = 2; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      if (solid[r][c]) continue;
+      // 시작하자마자 먹어 버리지 않게 시작 위치 둘레(양옆 2칸, 위아래 1칸)는 비운다
+      if (Math.abs(r - spawn.r) <= 1 && Math.abs(c - spawn.c) <= 2) continue;
+      for (let d = 1; d <= BERRY_REACH; d++) {
+        if (r + d >= ROWS) break;
+        if (solid[r + d][c]) { spots.push({ c, r }); break; }
+      }
+    }
+  }
+  return spots;
+}
+
+function scatterBerries() {
+  const spots = berrySpots();
+  // 섞기
+  for (let i = spots.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [spots[i], spots[j]] = [spots[j], spots[i]];
+  }
+  // 화면 곳곳에 퍼지도록 바로 옆(8방향) 칸에는 두지 않는다. 자리가 모자라면 이 조건을 빼고 채운다
+  const picked = [];
+  const near = (a, b) => Math.abs(a.c - b.c) <= 1 && Math.abs(a.r - b.r) <= 1;
+  for (const s of spots) {
+    if (picked.length === BERRY_COUNT) break;
+    if (!picked.some(p => near(p, s))) picked.push(s);
+  }
+  for (const s of spots) {
+    if (picked.length === BERRY_COUNT) break;
+    if (!picked.includes(s)) picked.push(s);
+  }
+  berries = picked.map(s => ({ x: s.c * TILE, y: s.r * TILE, got: false }));
 }
 
 function respawn() {

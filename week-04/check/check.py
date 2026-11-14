@@ -2,7 +2,10 @@
 
 쓰는 법 (week-04 폴더에서):
     python check/check.py practice   (연습 게임)
-    python check/check.py mine       (내 게임, scenario-mine.js 를 만든 뒤에)
+    python check/check.py mine       (내 게임)
+
+scenario 파일에서 쓸 수 있는 것: down(키), up(키), press(키), click(), tick(프레임 수),
+snap(이름), log(이름), errs.push(문장). state() 를 만들어 두면 장면마다 그 값을 기록한다.
 
 1. ../<게임>/index.html 을 복사해서 out/ 에 시험용 페이지를 만든다. (게임 파일은 고치지 않는다)
 2. 시험용 페이지 끝에 scenario-<게임>.js 의 순서를 붙인다.
@@ -39,8 +42,12 @@ HARNESS = r"""
   const up = c => dispatchEvent(new KeyboardEvent('keyup', {code: c}));
   const tick = n => { for (let i = 0; i < n; i++) { update(1/60); pressed = {}; } draw(); };
   const press = c => { down(c); tick(1); up(c); };
-  const st = () => ({x: Math.round(player.x), y: Math.round(player.y), anim: player.anim,
-    onGround: player.onGround, wall: player.wall, score, total: berries.length, won});
+  const click = () => {
+    document.querySelector('canvas').dispatchEvent(new MouseEvent('mousedown', {button: 0, bubbles: true}));
+    tick(1);
+  };
+  // 상태 기록은 게임마다 다르므로 scenario 파일의 state() 를 쓴다
+  const st = () => (typeof state === 'function' ? state() : {});
   const snap = label => out.push({label, st: st(), img: document.querySelector('canvas').toDataURL()});
   const log = label => out.push({label, st: st(), img: ''});
   /*SCENARIO*/

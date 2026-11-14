@@ -1,0 +1,833 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>달밤의 결투</title>
+<style>
+  body {
+    margin: 0;
+    background: #0d0b1a;
+    color: #ddd;
+    font-family: sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  canvas {
+    margin-top: 16px;
+    border: 2px solid #333;
+    image-rendering: pixelated;
+    cursor: crosshair;
+  }
+  p { margin: 8px; }
+</style>
+</head>
+<body>
+<canvas id="game" width="768" height="448"></canvas>
+<p>A D 움직이기 · W 점프 · S 웅크리기 · 마우스 왼쪽 클릭 공격 · F 패링 · Q 나 Shift 대쉬 · R 다시 하기</p>
+<p>보스가 칼을 휘두르는 순간에 F 를 누르면 공격을 쳐 내고 보스가 비틀거려요. 머리 위에 ! 가 뜨면 준비!</p>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// 화면은 384×224 로 그리고 2배로 키워서 보여 준다 (배경 그림 크기가 384×224)
+const SCALE = 2;
+const W = 384;
+const H = 224;
+const ARENA = 768;     // 싸우는 곳은 화면 두 칸 너비, 카메라가 영웅을 따라간다
+const GROUND = 206;    // 발이 닿는 높이
+
+// ---------- 에셋 불러오기 ----------
+// 그림: assets/images (이번 에셋에는 소리가 없다)
+// index.html 을 두 번 눌러 열면 fetch 로 drop.json 을 읽을 수 없어서, 프레임 정보는 여기에 적어 둔다
+// ax, ay: 프레임 안에서 몸 가운데·발바닥 위치 (그림을 재서 정함), scale: 그릴 때 키우는 배수
+const HERO = { fw: 130, fh: 71, ax: 29, ay: 70, scale: 1 };
+const CAT = { fw: 72, fh: 48, ax: 22, ay: 48, scale: 2 };
+const ANIMS = {
+  'hero-idle':    { ...HERO, file: 'martial-hero_idle.png',     frames: 8, fps: 10, loop: true },
+  'hero-run':     { ...HERO, file: 'martial-hero_run.png',      frames: 8, fps: 14, loop: true },
+  'hero-jump':    { ...HERO, file: 'martial-hero_jump.png',     frames: 2, fps: 10, loop: true },
+  'hero-fall':    { ...HERO, file: 'martial-hero_fall.png',     frames: 2, fps: 10, loop: true },
+  'hero-attack':  { ...HERO, file: 'martial-hero_attack.png',   frames: 6, fps: 14, loop: false },
+  'hero-attack2': { ...HERO, file: 'martial-hero_attack_2.png', frames: 6, fps: 14, loop: false },
+  'hero-hit':     { ...HERO, file: 'martial-hero_hit.png',      frames: 4, fps: 12, loop: false },
+  'hero-hit2':    { ...HERO, file: 'martial-hero_hit_2.png',    frames: 4, fps: 12, loop: false },
+  'hero-death':   { ...HERO, file: 'martial-hero_death.png',    frames: 6, fps: 10, loop: false },
+  'cat-idle':     { ...CAT, file: 'cat-boss_idle.png',   frames: 5,  fps: 10, loop: true },
+  'cat-run':      { ...CAT, file: 'cat-boss_run.png',    frames: 8,  fps: 14, loop: true },
+  'cat-jump':     { ...CAT, file: 'cat-boss_jump.png',   frames: 6,  fps: 10, loop: true },
+  'cat-attack':   { ...CAT, file: 'cat-boss_attack.png', frames: 6,  fps: 14, loop: false },
+  'cat-hit':      { ...CAT, file: 'cat-boss_hit.png',    frames: 4,  fps: 12, loop: false },
+  'cat-death':    { ...CAT, file: 'cat-boss_death.png',  frames: 15, fps: 10, loop: false },
+};
+// 배경 레이어: 뒤에 있을수록 천천히 움직인다 (speed 는 drop.json 값)
+const LAYERS = [
+  { file: 'moonlit-graveyard_background.png', speed: 0.1 },
+  { file: 'moonlit-graveyard_mountains.png',  speed: 0.3 },
+  { file: 'moonlit-graveyard_graveyard.png',  speed: 0.6 },
+];
+const IMAGE_FILES = [...Object.values(ANIMS).map(a => a.file), ...LAYERS.map(l => l.file)];
+const images = {};
+
+function loadImage(name) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => { images[name] = img; resolve(); };
+    img.onerror = () => reject(name);
+    img.src = 'assets/images/' + name;
+  });
+}
+
+// ---------- 숫자 조절 ----------
+const GRAVITY = 900;
+const SPEED = 120;
+const JUMP = 330;
+const DASH_SPEED = 380;
+const DASH_TIME = 0.18;
+const DASH_COOL = 0.5;
+const PARRY_WINDOW = 0.25;   // F 를 누르고 이 시간 안에 보스 칼이 닿으면 패링
+const PARRY_TOTAL = 0.4;     // 패링 자세가 끝나는 시간
+const PARRY_COOL = 0.15;     // 패링 자세가 끝난 뒤 다시 F 를 누를 수 있을 때까지
+const HERO_REACH = 70;       // 영웅 칼이 닿는 거리
+const HERO_HP = 5;
+const BOSS_HP = 30;
+const BOSS_REACH = 80;       // 보스 칼이 닿는 거리
+
+// ---------- 상태 ----------
+const player = {};
+const boss = {};
+let effects = [];
+let popups = [];
+let trail = [];
+let waves = [];   // 보스 검기·충격파
+let rings = [];   // 패링할 때 퍼지는 금색 고리
+let camX = 0;
+let shake = 0;
+let time = 0;
+const keys = {};
+let pressed = {};
+
+function reset() {
+  Object.assign(player, {
+    x: 120, y: GROUND, vx: 0, vy: 0, face: 1, onGround: true, crouch: false,
+    hp: HERO_HP, inv: 0, state: 'normal', stateT: 0, anim: 'hero-idle', animT: 0,
+    atkAnim: 'hero-attack', atkHit: false, queued: false, comboT: 0,
+    parryCool: 0, dashCool: 0, dashDir: 1, glow: 0,
+  });
+  Object.assign(boss, {
+    // 시작할 때 화면 안에 보이도록 영웅에서 180 떨어진 곳에 둔다 (화면 너비 384)
+    x: 300, y: GROUND, vx: 0, vy: 0, face: -1, onGround: true,
+    hp: BOSS_HP, state: 'intro', stateT: 0, anim: 'cat-idle', animT: 0,
+    flash: 0, pattern: '', lastPattern: '', step: 0, label: 0, hitDone: false,
+  });
+  effects = [];
+  popups = [];
+  trail = [];
+  waves = [];
+  rings = [];
+  shake = 0;
+}
+
+function setAnim(o, name) {
+  if (o.anim !== name) { o.anim = name; o.animT = 0; }
+}
+
+function frameOf(name, t) {
+  const a = ANIMS[name];
+  const n = Math.floor(t * a.fps);
+  return a.loop ? n % a.frames : Math.min(n, a.frames - 1);
+}
+
+function overlap(a, b) {
+  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+}
+
+function playerBox() {
+  const h = player.crouch ? 30 : 50;
+  return { x0: player.x - 10, x1: player.x + 10, y0: player.y - h, y1: player.y };
+}
+
+function bossBox() {
+  return { x0: boss.x - 28, x1: boss.x + 28, y0: boss.y - 70, y1: boss.y };
+}
+
+function spark(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = 60 + Math.random() * 120;
+    effects.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 40, t: 0.3 + Math.random() * 0.2, color });
+  }
+}
+
+function popup(text, x, y, color) {
+  popups.push({ text, x, y, t: 0.9, color });
+}
+
+// ---------- 영웅 ----------
+function startAttack() {
+  const p = player;
+  p.state = 'attack';
+  p.stateT = 0;
+  p.atkAnim = p.comboT > 0 && p.atkAnim === 'hero-attack' ? 'hero-attack2' : 'hero-attack';
+  p.anim = p.atkAnim;
+  p.animT = 0;
+  p.atkHit = false;
+  p.queued = false;
+  p.crouch = false;
+}
+
+function hurtPlayer(fromX = boss.x) {
+  const p = player;
+  p.hp--;
+  p.inv = 1.0;
+  p.stateT = 0;
+  p.glow = 0;
+  p.vx = Math.sign(p.x - fromX || 1) * 160;
+  p.vy = -150;
+  p.onGround = false;
+  p.crouch = false;
+  shake = 0.2;
+  spark(p.x, p.y - 30, '#ff5050', 10);
+  if (p.hp <= 0) {
+    p.hp = 0;
+    p.state = 'dead';
+    setAnim(p, 'hero-death');
+  } else {
+    p.state = 'hit';
+    p.anim = 'hero-hit';
+    p.animT = 0;
+  }
+}
+
+function updatePlayer(dt) {
+  const p = player;
+  p.stateT += dt;
+  p.animT += dt;
+  p.inv -= dt;
+  p.parryCool -= dt;
+  p.dashCool -= dt;
+  p.comboT -= dt;
+
+  const dir = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+  const wantDash = pressed.KeyQ || pressed.ShiftLeft || pressed.ShiftRight;
+  const won = boss.state === 'dead';
+
+  if (p.state === 'dead') {
+    p.vx *= 0.9;
+  } else if (p.state === 'hit') {
+    if (p.stateT > 0.35) p.state = 'normal';
+  } else if (p.state === 'attack') {
+    if (pressed.Mouse) p.queued = true;
+    // 공격하면서도 멈추지 않고 움직인다 (보는 방향은 그대로라서 뒤로 물러나며 벨 수도 있다)
+    p.vx = dir * SPEED;
+    const a = ANIMS[p.atkAnim];
+    // 칼이 앞으로 뻗는 5번째 그림에서 맞았는지 본다
+    if (!p.atkHit && p.stateT >= 4 / a.fps) {
+      p.atkHit = true;
+      const reach = p.face > 0
+        ? { x0: p.x, x1: p.x + HERO_REACH, y0: p.y - 60, y1: p.y }
+        : { x0: p.x - HERO_REACH, x1: p.x, y0: p.y - 60, y1: p.y };
+      if (boss.state !== 'dead' && overlap(reach, bossBox())) {
+        damageBoss(boss.state === 'stunned' ? 2 : 1);
+      }
+    }
+    if (p.stateT >= a.frames / a.fps) {
+      p.comboT = 0.35;
+      if (p.queued) startAttack();
+      else p.state = 'normal';
+    }
+  } else if (p.state === 'parry') {
+    if (p.onGround) p.vx = 0;
+    if (p.stateT >= PARRY_TOTAL) {
+      p.state = 'normal';
+      p.parryCool = PARRY_COOL;
+    }
+  } else if (p.state === 'dash') {
+    p.vx = p.dashDir * DASH_SPEED;
+    p.vy = 0;
+    if (Math.floor(p.stateT * 60) % 2 === 0) trail.push({ x: p.x, y: p.y, face: p.face, t: 0.2 });
+    if (p.stateT >= DASH_TIME) {
+      p.state = 'normal';
+      p.vx = p.dashDir * SPEED;
+    }
+  }
+
+  if (p.state === 'normal') {
+    p.crouch = !!keys.KeyS && p.onGround;
+    if (won) {
+      // 이기면 더 싸울 필요 없음
+    } else if (pressed.Mouse) {
+      startAttack();
+    } else if (wantDash && p.dashCool <= 0) {
+      p.state = 'dash';
+      p.stateT = 0;
+      p.dashDir = dir || p.face;
+      p.face = p.dashDir;
+      p.dashCool = DASH_COOL;
+      p.crouch = false;
+    } else if (pressed.KeyF && p.parryCool <= 0) {
+      p.state = 'parry';
+      p.stateT = 0;
+      p.crouch = false;
+    } else if (pressed.KeyW && p.onGround && !p.crouch) {
+      p.vy = -JUMP;
+      p.onGround = false;
+    }
+    if (p.state === 'normal') {
+      p.vx = p.crouch ? 0 : dir * SPEED;
+      if (dir) p.face = dir;
+    }
+  }
+
+  if (p.state !== 'dash') p.vy += GRAVITY * dt;
+  p.y += p.vy * dt;
+  if (p.y >= GROUND) {
+    p.y = GROUND;
+    p.vy = 0;
+    p.onGround = true;
+    if (p.state === 'hit' || p.state === 'dead') p.vx *= 0.8;
+  } else {
+    p.onGround = false;
+  }
+  p.x = Math.max(12, Math.min(ARENA - 12, p.x + p.vx * dt));
+
+  if (p.state === 'dead') setAnim(p, 'hero-death');
+  else if (p.state === 'hit' || p.state === 'attack') { /* 이미 정함 */ }
+  else if (p.state === 'parry') setAnim(p, 'hero-attack2');
+  else if (p.state === 'dash') setAnim(p, 'hero-run');
+  else if (!p.onGround) setAnim(p, p.vy < 0 ? 'hero-jump' : 'hero-fall');
+  else if (p.crouch) setAnim(p, 'hero-idle');
+  else setAnim(p, p.vx ? 'hero-run' : 'hero-idle');
+}
+
+// ---------- 보스 ----------
+const STUN_TIME = 0.7;       // 패링 당한 보스가 비틀거리는 시간
+// 보스 공격 패턴 (머리 위에 이름이 잠깐 뜬다)
+//   베기: 웅크리면 피함 / 3연속 베기: 하나하나 패링 가능, 마지막을 패링하면 비틀거림
+//   내려찍기: 웅크려도 맞음, 대쉬로 피함 (화나면 양옆으로 충격파)
+//   돌진 베기: 점프로 넘거나 대쉬 / 검기 날리기: 점프로 넘거나 패링해서 되돌려 보내기
+const PATTERNS = {
+  slash: '베기',
+  triple: '3연속 베기',
+  jump: '내려찍기',
+  charge: '돌진 베기',
+  wave: '검기 날리기',
+};
+
+const isAngry = () => boss.hp <= BOSS_HP / 2;   // 체력이 반 아래면 더 빨라진다
+const bossDist = () => Math.abs(player.x - boss.x);
+const toward = () => Math.sign(player.x - boss.x) || boss.face;
+
+function damageBoss(n) {
+  const b = boss;
+  if (b.state === 'dead') return;
+  b.hp -= n;
+  b.flash = 0.2;
+  spark(b.x - b.face * 10, b.y - 40, '#ffe08a', 8);
+  popup('-' + n, b.x, b.y - 80, '#ffe08a');
+  if (b.hp <= 0) {
+    b.hp = 0;
+    b.state = 'dead';
+    b.stateT = 0;
+    b.vx = 0;
+    setAnim(b, 'cat-death');
+  }
+}
+
+// 패링에 성공하면 영웅이 금색으로 빛난다
+function parryEffect(x) {
+  const p = player;
+  p.state = 'normal';
+  p.parryCool = 0;
+  p.glow = 0.45;
+  shake = 0.15;
+  spark(x, p.y - 36, '#ffd700', 22);
+  rings.push({ x, y: p.y - 32, r: 6, t: 0.35 });
+  popup('패링!', p.x, p.y - 70, '#ffd700');
+}
+
+// 보스가 비틀거림
+function stunBoss() {
+  const b = boss;
+  parryEffect((player.x + b.x) / 2);
+  b.state = 'stunned';
+  b.stateT = 0;
+  b.vx = -b.face * 140;
+  b.anim = 'cat-hit';
+  b.animT = 0;
+  damageBoss(2);
+}
+
+// 3연속 베기 중간 것을 패링하면 쳐 내기만 하고, 마지막 것을 패링하면 비틀거린다
+function parryMelee() {
+  const b = boss;
+  if (b.pattern === 'triple' && b.step < 2) {
+    parryEffect((player.x + b.x) / 2);
+    b.x -= b.face * 10;
+  } else {
+    stunBoss();
+  }
+}
+
+// 보스 공격이 영웅에게 닿는지 본다. 패링이면 onParry 를 부른다. 닿았으면 true
+function bossHits(box, fromX, onParry) {
+  const p = player;
+  if (p.state === 'dead' || !overlap(box, playerBox())) return false;
+  // 어느 방향에서 오든 패링된다. 막으면 공격이 온 쪽으로 돌아선다
+  if (p.state === 'parry' && p.stateT <= PARRY_WINDOW) {
+    p.face = Math.sign(fromX - p.x) || p.face;
+    onParry();
+    return true;
+  }
+  if (p.state === 'dash' || p.inv > 0) return false;
+  hurtPlayer(fromX);
+  return true;
+}
+
+// 베기는 가슴 높이를 지나가서 웅크리면 피할 수 있다
+function slashBox() {
+  const b = boss;
+  return b.face > 0
+    ? { x0: b.x, x1: b.x + BOSS_REACH, y0: b.y - 64, y1: b.y - 34 }
+    : { x0: b.x - BOSS_REACH, x1: b.x, y0: b.y - 64, y1: b.y - 34 };
+}
+
+function shootWave(x, dir, speed, small) {
+  waves.push({ x, dir, vx: dir * speed, t: 3, reflected: false, small: !!small });
+}
+
+function choosePattern() {
+  const d = bossDist();
+  // 거리에 상관없이 다섯 개 중에서 고른다
+  let list = ['slash', 'triple', 'charge', 'wave', 'jump'];
+  // 같은 패턴을 두 번 연속으로 쓰지 않는다
+  list = list.filter(n => n !== boss.lastPattern);
+  return list[Math.floor(Math.random() * list.length)];
+}
+
+function startPattern(name) {
+  const b = boss;
+  b.pattern = name;
+  b.lastPattern = name;
+  b.step = 0;
+  b.stateT = 0;
+  b.label = 0.9;
+  b.face = toward();
+  if (name === 'jump') {
+    b.state = 'jump';
+    b.vy = -340;
+    b.onGround = false;
+    const air = 2 * 340 / GRAVITY;
+    b.vx = Math.max(-230, Math.min(230, (player.x - b.x) / air));
+  } else {
+    // 걸어오지 않고 그 자리에서 바로 준비한다 (베기는 준비하면서 미끄러져 다가온다)
+    b.state = 'windup';
+  }
+}
+
+// 베기 준비 중에 영웅 앞(50 거리)까지 미끄러져 다가온다. 칼을 휘두를 때 딱 닿도록 남은 준비 시간에 맞춘다
+function glideToPlayer() {
+  const b = boss;
+  const gap = (player.x - b.x) * b.face - 50;   // 앞쪽으로 더 가야 하는 거리
+  const left = windTime() - b.stateT;
+  if (gap <= 0 || left <= 0.02) { b.vx = 0; return; }
+  b.vx = b.face * Math.min(gap / left, 450);
+}
+
+// 칼을 휘두르기 전 준비 시간
+function windTime() {
+  const b = boss;
+  const angry = isAngry();
+  if (b.pattern === 'triple' && b.step > 0) return angry ? 0.25 : 0.32;
+  if (b.pattern === 'charge') return angry ? 0.5 : 0.65;
+  return angry ? 0.4 : 0.55;
+}
+
+// 준비가 끝나고 칼이 나가는 순간
+function release() {
+  const b = boss;
+  b.state = 'strike';
+  b.stateT = 0;
+  if (b.pattern === 'slash' || b.pattern === 'triple') {
+    if (b.pattern === 'triple') b.x += b.face * 14;   // 한 걸음씩 내딛으며 벤다
+    bossHits(slashBox(), b.x, parryMelee);
+  } else if (b.pattern === 'charge') {
+    b.state = 'charge';
+    b.hitDone = false;
+    b.vx = b.face * (isAngry() ? 340 : 300);
+  } else if (b.pattern === 'wave') {
+    // 영웅이 바로 앞에 있어도 검기가 영웅 뒤에서 생기지 않게 한다
+    shootWave(b.x + b.face * Math.min(30, Math.max(0, bossDist() - 14)), b.face, isAngry() ? 220 : 190);
+  }
+}
+
+function toIdle() {
+  const b = boss;
+  b.state = 'idle';
+  b.stateT = 0;
+  b.vx = 0;
+}
+
+function updateBoss(dt) {
+  const b = boss;
+  const p = player;
+  b.stateT += dt;
+  b.animT += dt;
+  b.flash -= dt;
+  b.label -= dt;
+  const angry = isAngry();
+
+  switch (b.state) {
+    case 'intro':
+      if (b.stateT > 1.5) toIdle();
+      break;
+    case 'idle':
+      b.vx = 0;
+      b.face = toward();
+      if (p.state === 'dead') break;
+      // 공격 사이에 쉬는 시간
+      if (b.stateT > (angry ? 0.3 : 0.5)) startPattern(choosePattern());
+      break;
+    case 'windup':
+      if (b.pattern === 'slash' || b.pattern === 'triple') glideToPlayer();
+      else b.vx = 0;
+      if (b.stateT >= windTime()) { b.vx = 0; release(); }
+      break;
+    case 'strike':
+      if (b.stateT >= (b.pattern === 'triple' ? 0.18 : 0.3)) {
+        b.step++;
+        if (b.pattern === 'triple' && b.step < 3) {
+          b.state = 'windup';
+          b.stateT = 0;
+          b.face = toward();   // 영웅이 뒤로 넘어가도 따라 돌아서 벤다
+        } else if (b.pattern === 'wave' && angry && b.step < 2) {
+          b.state = 'windup';   // 화나면 검기를 두 번 날린다
+          b.stateT = 0;
+          b.face = toward();
+        } else {
+          toIdle();
+        }
+      }
+      break;
+    case 'charge': {
+      // 칼을 앞으로 내밀고 미끄러지듯 돌진. 낮게 들어와서 점프로 넘어야 한다
+      if (!b.hitDone) {
+        const box = b.face > 0
+          ? { x0: b.x - 10, x1: b.x + 40, y0: b.y - 36, y1: b.y }
+          : { x0: b.x - 40, x1: b.x + 10, y0: b.y - 36, y1: b.y };
+        if (bossHits(box, b.x, stunBoss)) b.hitDone = true;
+      }
+      if (b.state !== 'charge') break;   // 패링 당해서 비틀거리는 중
+      const passed = (p.x - b.x) * b.face < -70;
+      const wall = b.x <= 31 || b.x >= ARENA - 31;
+      if (b.stateT > 0.6 || passed || wall) toIdle();
+      break;
+    }
+    case 'jump':
+      if (b.onGround) {
+        b.state = 'slam';
+        b.stateT = 0;
+        shake = 0.15;
+        spark(b.x, b.y, '#c8b6ff', 12);
+        // 내려찍기는 바닥 근처 양쪽을 쳐서 웅크려도 맞는다
+        bossHits({ x0: b.x - 75, x1: b.x + 75, y0: b.y - 40, y1: b.y }, b.x, stunBoss);
+        if (angry && b.state === 'slam') {
+          shootWave(b.x - 30, -1, 170, true);
+          shootWave(b.x + 30, 1, 170, true);
+        }
+      }
+      break;
+    case 'slam':
+      b.vx = 0;
+      if (b.stateT >= 0.35) toIdle();
+      break;
+    case 'stunned':
+      b.vx *= 0.9;
+      if (b.stateT >= STUN_TIME) toIdle();
+      break;
+    case 'dead':
+      b.vx = 0;
+      break;
+  }
+
+  if (!b.onGround) b.vy += GRAVITY * dt;
+  b.y += b.vy * dt;
+  if (b.y >= GROUND) {
+    b.y = GROUND;
+    b.vy = 0;
+    b.onGround = true;
+  } else {
+    b.onGround = false;
+  }
+  b.x = Math.max(30, Math.min(ARENA - 30, b.x + b.vx * dt));
+
+  const anims = {
+    intro: 'cat-idle', idle: 'cat-idle', windup: 'cat-attack', strike: 'cat-attack',
+    charge: 'cat-attack', jump: 'cat-jump', slam: 'cat-attack', stunned: 'cat-hit', dead: 'cat-death',
+  };
+  setAnim(b, anims[b.state]);
+}
+
+// 검기·충격파: 바닥을 따라 날아간다. 점프로 넘거나, 패링하면 보스 쪽으로 되돌아간다
+function updateWaves(dt) {
+  for (const w of waves) {
+    w.t -= dt;
+    w.x += w.vx * dt;
+    const h = w.small ? 14 : 24;
+    const box = { x0: w.x - 8, x1: w.x + 8, y0: GROUND - h, y1: GROUND };
+    if (!w.reflected) {
+      const hit = bossHits(box, w.x, () => {
+        w.reflected = true;
+        w.vx = -w.vx * 1.4;
+        w.dir = -w.dir;
+        parryEffect(w.x);
+      });
+      if (hit && !w.reflected) w.t = 0;
+    } else if (boss.state !== 'dead' && overlap(box, bossBox())) {
+      damageBoss(3);
+      w.t = 0;
+    }
+    if (w.x < -20 || w.x > ARENA + 20) w.t = 0;
+  }
+  waves = waves.filter(w => w.t > 0);
+}
+
+// 보스 그림 번호: 휘두르기 전 준비(0~3번)는 준비 시간에 맞춰 천천히, 칼이 나가는 4~5번은 칼이 닿는 순간에 맞춘다
+function bossFrame() {
+  const b = boss;
+  if (b.state === 'windup') return Math.min(3, Math.floor(b.stateT / windTime() * 4));
+  if (b.state === 'strike' || b.state === 'slam') return b.stateT < 0.12 ? 4 : 5;
+  if (b.state === 'charge') return 5;
+  return frameOf(b.anim, b.animT);
+}
+
+// ---------- 매 프레임 ----------
+function update(dt) {
+  time += dt;
+  updatePlayer(dt);
+  updateBoss(dt);
+  updateWaves(dt);
+  player.glow -= dt;
+  for (const r of rings) { r.t -= dt; r.r += 140 * dt; }
+  rings = rings.filter(r => r.t > 0);
+
+  for (const e of effects) {
+    e.t -= dt;
+    e.x += e.vx * dt;
+    e.y += e.vy * dt;
+    e.vy += 400 * dt;
+  }
+  effects = effects.filter(e => e.t > 0);
+  for (const t of popups) { t.t -= dt; t.y -= 20 * dt; }
+  popups = popups.filter(t => t.t > 0);
+  for (const t of trail) t.t -= dt;
+  trail = trail.filter(t => t.t > 0);
+  shake -= dt;
+
+  camX = Math.max(0, Math.min(ARENA - W, player.x - W / 2));
+}
+
+// sy: 위아래로 누르는 배수 (웅크리기 그림이 없어서 서 있는 그림을 눌러 그린다)
+// tint: 색 이름을 주면 그 색으로 칠해서 그린다
+function drawSprite(name, frame, x, y, flip, sy = 1, tint = null) {
+  const a = ANIMS[name];
+  const s = a.scale;
+  const dw = a.fw * s;
+  const dh = a.fh * s * sy;
+  const left = Math.round(x - camX - (flip ? (a.fw - a.ax) : a.ax) * s);
+  const top = Math.round(y - a.ay * s * sy);
+  ctx.save();
+  if (flip) {
+    ctx.translate(left + dw, top);
+    ctx.scale(-1, 1);
+  } else {
+    ctx.translate(left, top);
+  }
+  ctx.drawImage(tint ? tintFrame(a, frame, tint) : images[a.file],
+    tint ? 0 : frame * a.fw, 0, a.fw, a.fh, 0, 0, dw, dh);
+  ctx.restore();
+}
+
+// 그림 한 장을 한 가지 색으로 칠한 것 (패링할 때 금색으로 빛나게)
+const tintCanvas = document.createElement('canvas');
+function tintFrame(a, frame, color) {
+  tintCanvas.width = a.fw;
+  tintCanvas.height = a.fh;
+  const t = tintCanvas.getContext('2d');
+  t.drawImage(images[a.file], frame * a.fw, 0, a.fw, a.fh, 0, 0, a.fw, a.fh);
+  t.globalCompositeOperation = 'source-atop';
+  t.fillStyle = color;
+  t.fillRect(0, 0, a.fw, a.fh);
+  return tintCanvas;
+}
+
+function draw() {
+  const sx = shake > 0 ? (Math.random() - 0.5) * 4 : 0;
+  const sy = shake > 0 ? (Math.random() - 0.5) * 4 : 0;
+  ctx.setTransform(SCALE, 0, 0, SCALE, sx * SCALE, sy * SCALE);
+  ctx.imageSmoothingEnabled = false;
+
+  // 배경: 세 장을 아래에 맞춰 깔고, 뒤 레이어일수록 천천히 옆으로 흘린다
+  for (const l of LAYERS) {
+    const img = images[l.file];
+    const off = -Math.floor((camX * l.speed) % img.width);
+    for (let x = off - img.width; x < W + img.width; x += img.width) {
+      ctx.drawImage(img, x, H - img.height);
+    }
+  }
+
+  const p = player;
+  const b = boss;
+
+  // 보스
+  ctx.globalAlpha = b.flash > 0 && Math.floor(time * 30) % 2 ? 0.4 : 1;
+  drawSprite(b.anim, bossFrame(), b.x, b.y, b.face < 0);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'center';
+  if (b.state === 'windup' || b.state === 'jump') {
+    ctx.fillStyle = '#ffd84a';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText('!', b.x - camX, b.y - 84);
+  }
+  // 패턴 이름을 머리 위에 잠깐 보여 준다
+  if (b.label > 0 && PATTERNS[b.pattern]) {
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 9px sans-serif';
+    ctx.fillText(PATTERNS[b.pattern], b.x - camX, b.y - 104);
+  }
+  ctx.textAlign = 'left';
+
+  // 검기·충격파: 보라색 초승달, 패링해서 되돌아가는 것은 금색
+  for (const w of waves) {
+    const h = w.small ? 14 : 24;
+    const cx = w.x - camX;
+    ctx.fillStyle = w.reflected ? 'rgba(255, 215, 0, 0.9)' : 'rgba(200, 170, 255, 0.85)';
+    ctx.beginPath();
+    ctx.ellipse(cx, GROUND - h / 2, 8, h / 2, 0, -Math.PI / 2, Math.PI / 2, w.dir < 0);
+    ctx.ellipse(cx - w.dir * 4, GROUND - h / 2, 4, h / 2 - 2, 0, Math.PI / 2, -Math.PI / 2, w.dir > 0);
+    ctx.fill();
+  }
+
+  // 대쉬 잔상
+  for (const t of trail) {
+    ctx.globalAlpha = t.t * 2;
+    drawSprite('hero-run', 2, t.x, t.y, t.face < 0);
+  }
+  ctx.globalAlpha = 1;
+
+  // 영웅 (맞은 뒤 무적일 때는 깜빡인다)
+  if (!(p.inv > 0 && p.state !== 'dead' && Math.floor(time * 20) % 2)) {
+    const frame = p.state === 'parry' ? 0 : frameOf(p.anim, p.animT);
+    const sy = p.crouch ? 0.65 : 1;
+    drawSprite(p.anim, frame, p.x, p.y, p.face < 0, sy);
+    // 금색 빛: 패링 자세일 때는 은은하게, 패링에 성공하면 환하게
+    const parrying = p.state === 'parry' && p.stateT <= PARRY_WINDOW;
+    const glow = p.glow > 0 ? p.glow / 0.45 : parrying ? 0.35 : 0;
+    if (glow > 0) {
+      ctx.globalAlpha = Math.min(1, glow);
+      drawSprite(p.anim, frame, p.x, p.y, p.face < 0, sy, '#ffd700');
+      ctx.globalAlpha = 1;
+    }
+  }
+  // 패링 자세일 때 몸 전체를 감싸는 금색 막는 빛 (어느 방향이든 막는다)
+  if (p.state === 'parry' && p.stateT <= PARRY_WINDOW) {
+    ctx.strokeStyle = 'rgba(255, 215, 0, 0.95)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(p.x - camX, p.y - 28, 28, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // 패링 성공 고리
+  for (const r of rings) {
+    ctx.strokeStyle = `rgba(255, 215, 0, ${r.t / 0.35})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(r.x - camX, r.y, r.r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  for (const e of effects) {
+    ctx.fillStyle = e.color;
+    ctx.fillRect(Math.round(e.x - camX), Math.round(e.y), 2, 2);
+  }
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  for (const t of popups) {
+    ctx.fillStyle = t.color;
+    ctx.fillText(t.text, t.x - camX, t.y);
+  }
+  ctx.textAlign = 'left';
+
+  // ---------- 글자·체력 (2배로 키우지 않고 그린다) ----------
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.font = 'bold 22px sans-serif';
+  for (let i = 0; i < HERO_HP; i++) {
+    ctx.fillStyle = i < p.hp ? '#ff4d5e' : '#3a3346';
+    ctx.fillText('♥', 16 + i * 26, 34);
+  }
+
+  const barW = 320;
+  const barX = (canvas.width - barW) / 2;
+  ctx.fillStyle = '#eee';
+  ctx.font = 'bold 16px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('고양이 검객', canvas.width / 2, 24);
+  ctx.fillStyle = '#2a2236';
+  ctx.fillRect(barX, 32, barW, 12);
+  ctx.fillStyle = b.hp <= BOSS_HP / 2 ? '#ff6b3d' : '#d94a6a';
+  ctx.fillRect(barX, 32, barW * b.hp / BOSS_HP, 12);
+  ctx.strokeStyle = '#eee';
+  ctx.strokeRect(barX, 32, barW, 12);
+
+  let msg = '';
+  if (b.state === 'intro') msg = '고양이 검객이 나타났다!';
+  else if (b.state === 'dead' && b.stateT > 1) msg = '고양이 검객을 쓰러뜨렸어요!  R 로 다시 하기';
+  else if (p.state === 'dead' && p.stateT > 1) msg = '쓰러졌어요…  R 로 다시 하기';
+  if (msg) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(0, 190, canvas.width, 70);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.fillText(msg, canvas.width / 2, 235);
+  }
+  ctx.textAlign = 'left';
+}
+
+// ---------- 키·마우스 ----------
+addEventListener('keydown', e => {
+  if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyQ', 'Space'].includes(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  if (!e.repeat) pressed[e.code] = true;
+  if (e.code === 'KeyR') reset();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+canvas.addEventListener('mousedown', e => {
+  if (e.button === 0) pressed.Mouse = true;
+});
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+// ---------- 시작 ----------
+let last = 0;
+function loop(now) {
+  const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 0;
+  last = now;
+  update(dt);
+  pressed = {};
+  draw();
+  requestAnimationFrame(loop);
+}
+
+Promise.all(IMAGE_FILES.map(loadImage))
+  .then(() => {
+    reset();
+    requestAnimationFrame(loop);
+  })
+  .catch(name => {
+    ctx.fillStyle = '#ff6b6b';
+    ctx.font = 'bold 20px sans-serif';
+    ctx.fillText('그림을 못 불러왔어요: assets/images/' + name, 16, 40);
+  });
+</script>
+</body>
+</html>
