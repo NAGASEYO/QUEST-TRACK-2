@@ -2,3 +2,5 @@
 shots/
 profile/
 out/
+profile-pwa/
+__pycache__/
