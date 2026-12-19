@@ -79,6 +79,10 @@
   #mob.hurt { transform: scale(.88) rotate(-7deg); filter: brightness(2.2) drop-shadow(0 0 12px #fff); }
   #mob.dead { opacity: 0; transform: scale(.3) translateY(40px) rotate(40deg); transition: all .5s; }
   #mob.attack { transform: scale(1.18) translateY(16px); }
+  /* 몬스터 그림(모션) — mobs.png 를 잘라서 씀 */
+  #mob.spr { font-size: 0; line-height: 0; display: flex; align-items: flex-end; justify-content: center; }
+  #mob .sp { background-image: url(mobs.png); background-repeat: no-repeat; image-rendering: pixelated; transform-origin: 50% 100%; animation: breathe 1.4s ease-in-out infinite; }
+  @keyframes breathe { 50% { transform: scale(1.03, .97); } }
   @keyframes bossGlow { from { filter: drop-shadow(0 0 8px #ff3b3b); } to { filter: drop-shadow(0 0 26px #ffcc00); } }
   #mobStatus { z-index: 2; color: #fff; font-size: .85rem; min-height: 1.2em; text-shadow: 0 1px 3px #000; text-align: center; padding: 0 8px; }
   #warn { position: absolute; bottom: 10px; z-index: 6; color: #fff; background: #c0122a; padding: 4px 14px; border-radius: 999px; font-weight: bold; display: none; animation: blink .4s infinite alternate; }
@@ -217,6 +221,21 @@
   #modal { position: fixed; inset: 0; background: rgba(0,0,0,.65); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
   #modal .box { background: var(--panel); border: 3px solid var(--accent); border-radius: var(--radius); padding: 24px; max-width: 420px; text-align: center; }
   #modal .big { font-size: 64px; }
+  /* ===== 퀘스트·업적 ===== */
+  .qhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .qlist { display: grid; gap: 8px; }
+  .quest { display: grid; grid-template-columns: 40px 1fr auto; gap: 4px 10px; align-items: center; background: var(--panel2); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px 10px; }
+  .quest .ic { font-size: 28px; text-align: center; }
+  .quest .nm { font-weight: bold; font-size: .92rem; }
+  .quest .ds { font-size: .76rem; color: var(--muted); }
+  .quest.done { border: 2px solid var(--accent); }
+  .quest.claimed { opacity: .55; }
+  .qbar { position: relative; height: 12px; margin-top: 4px; background: rgba(0,0,0,.25); border-radius: 999px; overflow: hidden; }
+  .qbar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); }
+  .qbar span { position: absolute; inset: 0; font-size: .65rem; line-height: 12px; text-align: center; color: #fff; text-shadow: 0 0 2px #000; }
+  .tiers { font-size: .8rem; letter-spacing: 1px; }
+  .qbonus { margin-top: 8px; padding: 8px 10px; border: 2px dashed var(--border); border-radius: var(--radius); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: .88rem; }
+  .toast.q { border-color: var(--accent); }
 </style>
 </head>
 <body data-theme="fantasy">
@@ -236,6 +255,7 @@
   ① 몬스터를 잡아 경험치·골드를 모아요. ② 레벨업마다 <b>스킬포인트 1개</b>(보스 첫 처치 +2) → <b>스킬트리</b>에서 4갈래 중 원하는 대로 찍어요. 한 갈래에 포인트를 넣을수록 아래 단계가 열려요.
   ③ 골드로 <b>장비 강화</b>·<b>상점</b>(비약, 보호권, 스킬북, 영구 능력치 열매). ④ 10마리 잡으면 <b>보스 도전</b>! 최종 목표는 마왕성의 <b>마왕 😈</b>.
   능력치가 바뀌면 오른쪽 위에 <b>얼마나 올랐는지</b> 떠요.
+  ⑤ <b>📜 퀘스트</b> 탭에서 매일 바뀌는 <b>오늘의 퀘스트</b>와 <b>업적</b>을 깨고 보상을 받아요.
 </div>
 
 <main>
@@ -275,6 +295,7 @@
       <button class="tab active" data-p="pTree">🌳 스킬트리<span class="dot" id="spDot" style="display:none"></span></button>
       <button class="tab" data-p="pGear">🔨 장비강화</button>
       <button class="tab" data-p="pZone">🗺️ 지역</button>
+      <button class="tab" data-p="pQuest">📜 퀘스트<span class="dot" id="qDot" style="display:none"></span></button>
       <button class="tab" data-p="pShop">🏪 상점·설정</button>
     </div>
 
@@ -301,6 +322,16 @@
       <h2>🗺️ 지역 선택</h2>
       <p class="muted">보스를 잡아야 다음 지역이 열려요. 추천 레벨을 참고하세요.</p>
       <div class="zones" id="zoneList"></div>
+    </div>
+
+    <div class="page" id="pQuest">
+      <div class="qhead"><h2>📅 오늘의 퀘스트</h2><span class="muted" id="qReset"></span></div>
+      <p class="muted">매일 자정에 새 퀘스트 3개가 나와요. 다 채우면 버튼을 눌러 보상을 받아요.</p>
+      <div class="qlist" id="dailyList"></div>
+      <div class="qbonus" id="dailyBonus"></div>
+      <h2 style="margin-top:18px">🏅 업적</h2>
+      <p class="muted">업적마다 단계가 있어요. 한 단계를 받으면 다음 목표가 열려요. (<span id="achCount"></span>)</p>
+      <div class="qlist" id="achList"></div>
     </div>
 
     <div class="page" id="pShop">
@@ -337,6 +368,65 @@ const ZONES = [
   { name: '마왕성',    lv: 25, bg: 'linear-gradient(#4a1a66, #1a0526 60%, #000)',    mobs: [['해골 기사', '💀'], ['원혼', '👻'], ['흡혈귀', '🧛']], boss: ['마왕', '😈'] },
 ];
 const BOSS_KILLS = 10;
+
+// ===================== 몬스터 그림 (mobs.png) =====================
+// 받아 온 시트(monsters.png)에서 배경을 지우고 잘라 모은 그림이 mobs.png. 숫자는 [x, y, 가로, 세로]
+const ATLAS_W = 1024, ATLAS_H = 510;
+const ATLAS = {
+  slime: [[650,472,37,24],[689,472,37,24],[728,472,41,23],[732,427,48,38],[569,472,38,25],[609,472,39,25],[307,472,44,29],[771,472,64,20]],
+  shroom: [[860,377,40,43],[902,377,39,43],[943,377,40,43],[353,472,29,29],[263,427,40,41],[305,427,40,41],[347,427,40,41],[389,427,36,41]],
+  wolf: [[830,427,56,37],[465,427,56,40],[608,427,53,39],[423,323,57,50],[436,377,58,46],[659,323,66,49],[727,323,62,49],[910,323,61,48]],
+  treant: [[0,0,70,115],[912,0,44,83],[72,0,70,114],[771,0,62,89]],
+  bat: [[523,472,44,26],[477,472,44,27],[384,472,46,28],[432,472,43,28]],
+  spider: [[115,377,70,47],[187,377,69,47],[0,427,67,43],[482,323,60,50],[538,377,62,45],[269,323,63,51],[855,266,64,52]],
+  golem: [[597,117,70,65],[382,117,69,66],[453,117,65,66],[906,117,67,63],[0,201,68,63],[70,201,62,63]],
+  queen: [[134,201,94,63],[179,266,75,54],[397,201,89,60],[309,201,86,61]],
+  scorpion: [[669,117,80,65],[230,201,77,63],[768,377,47,44],[69,427,47,43],[216,427,45,42]],
+  snake: [[602,377,49,45],[118,427,52,43],[258,377,39,47],[973,323,43,48],[299,377,45,47],[172,427,42,43]],
+  bandit: [[930,201,50,55],[256,266,51,54],[309,266,51,54],[362,266,51,54],[415,266,49,54],[466,266,50,54],[518,266,52,53],[572,266,59,53],[633,266,59,53],[921,266,48,52]],
+  sphinx: [[0,323,68,52],[577,201,69,59],[70,323,64,52],[740,201,59,57]],
+  bear: [[127,472,56,34],[70,472,55,35],[791,323,57,49],[544,323,57,50]],
+  icesp: [[334,323,42,51],[427,427,36,41],[888,427,41,37],[782,427,46,38],[346,377,44,47],[523,427,37,40],[185,472,48,34],[931,427,51,37]],
+  yeti: [[801,201,67,56],[751,117,69,65],[694,266,48,53],[744,266,61,53],[870,201,58,56],[653,377,67,45]],
+  giant: [[822,117,82,64],[520,117,75,66]],
+  firesp: [[488,201,40,60],[136,323,45,52],[562,427,44,40],[603,323,54,50]],
+  lizard: [[663,427,67,39],[0,472,68,37],[235,472,70,32],[0,377,65,48],[67,377,46,48],[850,323,58,49],[392,377,42,47],[817,377,41,44],[689,201,49,58]],
+  goblin: [[183,323,48,52],[378,323,43,51],[496,377,40,46],[722,377,44,45],[807,266,46,53],[0,266,46,55],[48,266,42,55],[92,266,46,55]],
+  dragon: [[406,0,217,104]],
+  skel: [[144,117,83,75],[835,0,75,86]],
+  ghost: [[530,201,45,60],[648,201,39,59],[233,323,34,52],[140,266,37,55]],
+  vamp: [[0,117,71,82],[229,117,81,75],[73,117,69,79],[312,117,68,74]],
+  demon: [[144,0,117,114],[263,0,141,114],[625,0,144,94]],
+};
+// 몬스터 이름 → 그림 이름과 동작별 칸 번호 (idle 가만히, atk 공격, hurt 맞음, die 쓰러짐)
+const SPR = {
+  '슬라임':            { k: 'slime',    idle: [0, 1, 2, 4], atk: [3], hurt: [5], die: [6, 7] },
+  '독버섯':            { k: 'shroom',   idle: [0, 1, 2], atk: [4, 5, 6], hurt: [3], die: [7] },
+  '숲 늑대':           { k: 'wolf',     idle: [0, 1, 2], atk: [4, 5, 6, 7], hurt: [3] },
+  '숲의 수호자 트렌트': { k: 'treant',   idle: [0, 2], atk: [2], hurt: [3], die: [3, 1] },
+  '박쥐':              { k: 'bat',      idle: [0, 1, 2, 3], atk: [2, 3] },
+  '동굴 거미':         { k: 'spider',   idle: [0, 1, 2], atk: [4, 5, 6], hurt: [3] },
+  '돌 골렘':           { k: 'golem',    idle: [0, 1, 2], atk: [3, 4], hurt: [5] },
+  '수정 거미여왕':     { k: 'queen',    idle: [0, 2, 3], atk: [3], hurt: [1], die: [1] },
+  '전갈':              { k: 'scorpion', idle: [0], atk: [1] },
+  '모래뱀':            { k: 'snake',    idle: [0, 1, 4], atk: [2, 3], hurt: [5] },
+  '사막 도적':         { k: 'bandit',   idle: [0, 1, 2, 3, 4], atk: [5, 6, 7, 8], hurt: [9] },
+  '스핑크스':          { k: 'sphinx',   idle: [0, 2], atk: [1, 3] },
+  '북극곰':            { k: 'bear',     idle: [0, 1], atk: [2, 3] },
+  '얼음 정령':         { k: 'icesp',    idle: [0, 1, 4, 5], atk: [2, 3], die: [6, 7] },
+  '예티':              { k: 'yeti',     idle: [0, 3], atk: [1, 4], hurt: [2], die: [5] },
+  '서리 거인':         { k: 'giant',    idle: [0], atk: [1] },
+  '화염 정령':         { k: 'firesp',   idle: [0, 1], atk: [3], hurt: [2] },
+  '용암 도마뱀':       { k: 'lizard',   idle: [0, 1, 2], atk: [4, 5, 6, 7, 8], hurt: [3] },
+  '불 도깨비':         { k: 'goblin',   idle: [0, 1, 4], atk: [5, 6, 7], hurt: [2], die: [3] },
+  '화염 드래곤':       { k: 'dragon',   idle: [0] },
+  '해골 기사':         { k: 'skel',     idle: [0], hurt: [1] },
+  '원혼':              { k: 'ghost',    idle: [0, 1, 3], hurt: [2] },
+  '흡혈귀':            { k: 'vamp',     idle: [0, 1], atk: [2, 3] },
+  '마왕':              { k: 'demon',    idle: [0], atk: [1, 2] },
+};
+const FRAME_T = { idle: 0.18, atk: 0.1, hurt: 0.16, die: 0.15 };
+
 
 const BRANCHES = [
   { name: '⚔️ 전사',   color: '#c0392b' },
@@ -430,6 +520,7 @@ const fresh = () => ({
   gear: { weapon: 0, armor: 0, acc: 0 }, zone: 0, unlocked: 1,
   kills: [0, 0, 0, 0, 0, 0], bossDone: [], items: { potion: 3 }, bought: {}, perm: { atk: 0, hp: 0, def: 0, mp: 0 },
   useProtect: true, useBless: true, theme: 'fantasy', helpHidden: false, won: false,
+  cnt: {}, ach: {}, daily: null,
 });
 let S = fresh();
 try {
@@ -684,7 +775,7 @@ function spawn(boss) {
   mob = makeMob(boss);
   const el = $('mob');
   el.className = boss ? 'boss' : '';
-  el.textContent = mob.ic;
+  sprSet(mob);
   $('mobName').textContent = `${boss ? '👑 ' : ''}${mob.name}  Lv.${mob.L}`;
   $('warn').style.display = 'none';
   if (boss) {
@@ -694,6 +785,58 @@ function spawn(boss) {
     burst(MX(), MY(), '#ffffff', 10, 120, 3);
   }
 }
+
+
+// ----- 몬스터 그림 움직이기 -----
+let sprReady = false, spr = null;
+const sheet = new Image();
+sheet.onload = () => { sprReady = true; if (mob) sprSet(mob); };
+sheet.src = 'mobs.png';
+function sprSet(m) {
+  const el = $('mob'), def = SPR[m.name];
+  if (!sprReady || !def) { spr = null; el.classList.remove('spr'); el.style.height = ''; el.textContent = m.ic; return; }
+  const all = [...new Set(['idle', 'atk', 'hurt', 'die'].flatMap(a => def[a] || []))].map(i => ATLAS[def.k][i]);
+  const maxW = Math.max(...all.map(r => r[2])), maxH = Math.max(...all.map(r => r[3]));
+  const room = $('arena').clientWidth * 0.85;
+  const s = Math.min(m.boss ? 2.2 : 2.4, (m.boss ? 190 : 150) / maxH, room / maxW);
+  el.classList.add('spr');
+  el.style.height = Math.ceil(maxH * s) + 'px';
+  el.innerHTML = '<div class="sp"></div>';
+  spr = { def, s, sp: el.firstChild, anim: 'idle', i: 0, t: 0 };
+  sprFrame();
+}
+function sprFrame() {
+  const { def, s, sp, anim, i } = spr;
+  const r = ATLAS[def.k][def[anim][i]];
+  sp.style.width = r[2] * s + 'px';
+  sp.style.height = r[3] * s + 'px';
+  sp.style.backgroundSize = `${ATLAS_W * s}px ${ATLAS_H * s}px`;
+  sp.style.backgroundPosition = `${-r[0] * s}px ${-r[1] * s}px`;
+}
+function sprPlay(anim) {
+  if (!spr || !(spr.def[anim] || []).length) return;
+  if (spr.anim === 'die') return;
+  if (anim === 'hurt' && spr.anim === 'atk') return;   // 공격하는 모습이 먼저
+  spr.anim = anim; spr.i = 0; spr.t = 0;
+  sprFrame();
+}
+let sprLast = 0;
+function sprLoop(now) {
+  const dt = Math.min(0.1, (now - sprLast) / 1000); sprLast = now;
+  if (spr) {
+    spr.t += dt;
+    const list = spr.def[spr.anim];
+    if (spr.t >= FRAME_T[spr.anim]) {
+      spr.t = 0;
+      if (spr.i + 1 < list.length) spr.i++;
+      else if (spr.anim === 'idle') spr.i = 0;
+      else if (spr.anim !== 'die') { spr.anim = 'idle'; spr.i = 0; }
+      sprFrame();
+    }
+  }
+  requestAnimationFrame(sprLoop);
+}
+requestAnimationFrame(sprLoop);
 
 // ===================== 전투 =====================
 function fx(text, cls, color) {
@@ -731,10 +874,12 @@ function hit(mult, opt = {}) {
   dmg = Math.max(1, dmg);
   const crit = opt.crit || Math.random() < st.crit;
   if (crit) {
+    track('crit');
     dmg *= st.critDmg;
     burst(MX(), MY(), ['#fff36b', '#ffffff', '#ffb800'], 14, 260, 4);
   }
   if (opt.magic && rank('burn')) addDot(st.atk * 0.15 * rank('burn'), 3, '#ff8a3d', 'burn');
+  sprPlay('hurt');
   const el = $('mob');
   el.classList.add('hurt');
   setTimeout(() => el.classList.remove('hurt'), 100);
@@ -861,6 +1006,7 @@ function useSkill(id) {
   if (S.mp < n.mp) { log(`MP가 부족해요 (${n.name}: ${n.mp} 필요)`, 'r'); return; }
   S.mp -= n.mp;
   cds[id] = cdOf(n);
+  track('skill');
   ACT[id](r);
 }
 
@@ -870,6 +1016,7 @@ function useItem(id) {
   if (own(id) <= 0) { log(`${it.ic} ${it.name}이(가) 없어요. 상점에서 사세요!`, 'r'); return; }
   const st = stats();
   S.items[id]--;
+  track('item');
   if (id === 'potion') { S.hp = Math.min(st.maxHp, S.hp + st.maxHp * 0.4); S.mp = Math.min(st.maxMp, S.mp + st.maxMp * 0.3); glyph(MX(), H * 0.8, '✚', '#ff6b8a', 5); }
   else if (id === 'elixir') { S.hp = st.maxHp; S.mp = st.maxMp; glyph(MX(), H * 0.8, '✦', '#7dd3ff', 10); ring(W / 2, H / 2, '#7dd3ff', W * 0.5); }
   else if (id === 'atkTonic') { buff.atkT = 60; ring(W / 2, H / 2, '#ff4d4d', W * 0.5); log('🍷 60초간 공격력 +30%!', 'y'); }
@@ -887,6 +1034,7 @@ function buyItem(id, n = 1) {
     withDiff(`${it.ic} ${it.name} 사용!`, () => {
       S.gold -= cost;
       S.bought[id] = bought(id) + 1;
+      track('buy');
       if (it.perm === 'sp') { S.sp++; log('📕 스킬포인트 +1!', 'y'); }
       else { S.perm[it.perm] += PERM_GAIN[it.perm]; log(`${it.ic} ${it.desc}!`, 'y'); }
     });
@@ -897,6 +1045,7 @@ function buyItem(id, n = 1) {
   if (S.gold < cost) { log('골드가 부족해요.', 'r'); return; }
   S.gold -= cost;
   S.items[id] = own(id) + n;
+  track('buy');
   log(`${it.ic} ${it.name} ${n}개 구매`, 'g');
   save(); renderStatic();
 }
@@ -906,6 +1055,7 @@ function mobAttack() {
   const el = $('mob');
   el.classList.add('attack');
   setTimeout(() => el.classList.remove('attack'), 150);
+  sprPlay('atk');
   mob.hits++;
   const heavy = mob.boss && mob.hits % 4 === 0;
   $('warn').style.display = mob.boss && (mob.hits + 1) % 4 === 0 ? 'block' : 'none';
@@ -927,12 +1077,15 @@ function kill() {
   const m = mob, st = stats();
   mob = null; respawn = m.boss ? 2 : 0.8;
   $('mob').classList.add('dead');
+  sprPlay('die');
   $('warn').style.display = 'none';
   burst(MX(), MY(), m.boss ? ['#ffcc00', '#ff3b3b', '#ffffff'] : ['#ffffff', '#ffe066'], m.boss ? 80 : 24, m.boss ? 420 : 220, m.boss ? 6 : 3.5, { g: 200 });
   const gold = Math.round(m.gold * rnd(0.9, 1.2) * st.goldMul);
   const xp = Math.round(m.xp * st.xpMul);
   S.gold += gold;
   S.xp += xp;
+  track('kill'); track('gold', gold);
+  if (m.boss) track('boss');
   glyph(MX(), MY(), '💰', '#ffd700', Math.min(6, 1 + Math.floor(gold / 40)));
   log(`${m.ic} ${m.name} 처치! +${fmt(xp)} 경험치, +${gold} 골드`, 'g');
   const drop = p => Math.random() < p * st.dropMul;
@@ -986,6 +1139,7 @@ function levelUpFx() {
 function die() {
   const lost = Math.floor(S.gold * 0.1);
   S.gold -= lost;
+  track('death');
   const st = stats();
   S.hp = st.maxHp; S.mp = st.maxMp;
   log(`☠️ 쓰러졌어요… 골드 ${lost} 잃음. 장비 강화나 스킬을 다시 생각해 보세요.`, 'r');
@@ -1038,11 +1192,13 @@ function enhance(slot) {
   let ok;
   withDiff(`🔨 ${g.label} 강화`, () => {
     S.gold -= cost;
+    track('enhTry');
     let rate = ENH_RATE[lv];
     if (S.useBless && own('bless') > 0) { S.items.bless--; rate += 15; log('🌠 축복 주문서 사용 (+15%p)', 'b'); }
     ok = Math.random() * 100 < rate;
     if (ok) {
       S.gear[slot]++;
+      track('enhOk');
       log(`🔨 ${g.label} 강화 성공! +${S.gear[slot]}`, 'y');
     } else if (lv >= 5 && S.useProtect && own('protect') > 0) {
       S.items.protect--;
@@ -1058,6 +1214,174 @@ function enhance(slot) {
   renderStatic();
   const row = $('gear-' + slot);
   if (row) row.classList.add(ok ? 'enh-ok' : 'enh-no');
+}
+
+// ===================== 퀘스트·업적 =====================
+// S.cnt 에 쌓는 횟수: kill(처치) boss(보스) crit(치명타) skill(스킬) enhTry(강화 시도) enhOk(강화 성공)
+//                    item(소모품 사용) buy(상점 구매) gold(번 골드) death(쓰러짐) dailyAll(일일 퀘스트 다 깬 날)
+const cnt = k => (S.cnt && S.cnt[k]) || 0;
+const maxGear = () => Math.max(...Object.values(S.gear));
+
+// 보상: { gold } / { item, n } / { sp }
+function rewardText(r) {
+  if (r.gold) return `💰 ${fmt(r.gold)}`;
+  if (r.sp) return `✨ 스킬포인트 ${r.sp}`;
+  if (r.item) return `${ITEM[r.item].ic} ${ITEM[r.item].name} ${r.n}개`;
+  return '';
+}
+function giveReward(r) {
+  if (r.gold) S.gold += r.gold;
+  if (r.sp) S.sp += r.sp;
+  if (r.item) S.items[r.item] = own(r.item) + r.n;
+}
+
+// 업적: tiers 를 하나씩 받으면 다음 단계가 열림. val() 은 지금 값
+const ACHS = [
+  { id: 'hunter', ic: '🗡️', name: '사냥꾼',       unit: '마리', val: () => cnt('kill'),   desc: '몬스터 처치',
+    tiers: [[50, { gold: 300 }], [300, { item: 'potion', n: 10 }], [1000, { gold: 5000 }], [3000, { sp: 2 }]] },
+  { id: 'boss',   ic: '👑', name: '보스 사냥꾼',  unit: '번',   val: () => cnt('boss'),   desc: '보스 처치',
+    tiers: [[1, { item: 'protect', n: 1 }], [10, { item: 'elixir', n: 3 }], [30, { sp: 2 }]] },
+  { id: 'explore',ic: '🗺️', name: '탐험가',       unit: '곳',   val: () => S.bossDone.length, desc: '보스를 처음 잡은 지역',
+    tiers: [[1, { gold: 200 }], [3, { item: 'bless', n: 3 }], [6, { sp: 3 }]] },
+  { id: 'grow',   ic: '📈', name: '성장',         unit: '',     val: () => S.lv,          desc: '레벨 달성', pre: 'Lv.',
+    tiers: [[5, { item: 'potion', n: 5 }], [10, { gold: 1500 }], [20, { sp: 1 }], [30, { sp: 2 }]] },
+  { id: 'smith',  ic: '🔨', name: '대장장이',     unit: '',     val: maxGear,             desc: '장비 하나를 강화', pre: '+',
+    tiers: [[5, { item: 'protect', n: 2 }], [10, { item: 'protect', n: 5 }], [15, { sp: 3 }]] },
+  { id: 'crit',   ic: '💥', name: '치명타 장인',  unit: '번',   val: () => cnt('crit'),   desc: '치명타 터뜨리기',
+    tiers: [[100, { gold: 500 }], [1000, { item: 'atkTonic', n: 5 }], [5000, { sp: 1 }]] },
+  { id: 'caster', ic: '⚡', name: '스킬 달인',    unit: '번',   val: () => cnt('skill'),  desc: '스킬 사용',
+    tiers: [[50, { item: 'potion', n: 5 }], [500, { item: 'elixir', n: 3 }], [2000, { sp: 1 }]] },
+  { id: 'rich',   ic: '💰', name: '부자',         unit: '골드', val: () => cnt('gold'),   desc: '사냥으로 번 골드',
+    tiers: [[5000, { item: 'charm', n: 2 }], [50000, { item: 'bless', n: 5 }], [500000, { sp: 2 }]] },
+  { id: 'daily',  ic: '📅', name: '성실한 모험가', unit: '일',  val: () => cnt('dailyAll'), desc: '오늘의 퀘스트를 다 깬 날',
+    tiers: [[1, { gold: 500 }], [7, { sp: 1 }], [30, { sp: 3 }]] },
+  { id: 'rise',   ic: '☠️', name: '다시 일어서기', unit: '번',  val: () => cnt('death'),  desc: '쓰러지기',
+    tiers: [[1, { item: 'potion', n: 3 }], [10, { item: 'defTonic', n: 3 }]] },
+];
+const ACH = Object.fromEntries(ACHS.map(a => [a.id, a]));
+const achStep = a => (S.ach && S.ach[a.id]) || 0;                 // 받은 단계 수
+const achReady = a => achStep(a) < a.tiers.length && a.val() >= a.tiers[achStep(a)][0];
+const achGoalText = (a, n) => `${a.pre || ''}${fmt(n)}${a.unit}`;
+
+// 오늘의 퀘스트: 날짜로 정해지는 3개 (같은 날엔 같은 퀘스트)
+const DAILY_POOL = [
+  { k: 'kill',   ic: '🗡️', name: '몬스터 사냥',   need: lv => 25 + 2 * lv,        txt: n => `몬스터 ${n}마리 처치` },
+  { k: 'boss',   ic: '👑', name: '보스 토벌',     need: () => 1,                  txt: n => `보스 ${n}번 처치` },
+  { k: 'crit',   ic: '💥', name: '급소를 노려라', need: lv => 20 + 2 * lv,        txt: n => `치명타 ${n}번` },
+  { k: 'skill',  ic: '⚡', name: '스킬 연습',     need: () => 15,                 txt: n => `스킬 ${n}번 사용` },
+  { k: 'enhTry', ic: '🔨', name: '대장간 방문',   need: () => 3,                  txt: n => `장비 강화 ${n}번 시도` },
+  { k: 'gold',   ic: '💰', name: '골드 벌기',     need: lv => 100 * lv + 200,     txt: n => `사냥으로 골드 ${fmt(n)} 벌기` },
+  { k: 'item',   ic: '🧪', name: '준비된 모험가', need: () => 3,                  txt: n => `소모품 ${n}번 사용` },
+  { k: 'buy',    ic: '🏪', name: '단골 손님',     need: () => 2,                  txt: n => `상점에서 ${n}번 사기` },
+];
+const DAILY_BONUS = [{ item: 'bless', n: 1 }, { item: 'protect', n: 1 }];
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function ensureDaily() {
+  const day = today();
+  if (S.daily && S.daily.day === day) return false;
+  let seed = [...day].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
+  const rand = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+  const pool = DAILY_POOL.slice();
+  const list = [];
+  while (list.length < 3) {
+    const q = pool.splice(Math.floor(rand() * pool.length), 1)[0];
+    if (q.k === 'boss' && S.lv < 3) continue;          // 막 시작했을 땐 보스 퀘스트 빼기
+    list.push({ k: q.k, need: q.need(S.lv), prog: 0, claimed: false, gold: 80 + 30 * S.lv });
+  }
+  S.daily = { day, list, bonus: false };
+  return true;
+}
+
+// 행동이 일어날 때마다 부름: 횟수를 쌓고 오늘의 퀘스트 진행도 올림
+function track(k, n = 1) {
+  if (!S.cnt) S.cnt = {};
+  S.cnt[k] = cnt(k) + n;
+  ensureDaily();
+  for (const q of S.daily.list) if (q.k === k && !q.claimed) q.prog = Math.min(q.need, q.prog + n);
+}
+
+// 새로 다 채운 퀘스트·업적이 있으면 한 번만 알려 줌 (불러올 때 이미 채워진 건 조용히)
+const noticed = new Set();
+let noticeReady = false;
+function checkNew() {
+  const news = [];
+  for (const a of ACHS) if (achReady(a)) {
+    const key = `a:${a.id}:${achStep(a)}`;
+    if (!noticed.has(key)) { noticed.add(key); news.push(`${a.ic} ${a.name} — ${achGoalText(a, a.tiers[achStep(a)][0])}`); }
+  }
+  S.daily.list.forEach((q, i) => {
+    const key = `d:${S.daily.day}:${i}`;
+    if (q.prog >= q.need && !noticed.has(key)) { noticed.add(key); news.push(`📅 ${DAILY_POOL.find(p => p.k === q.k).name}`); }
+  });
+  if (noticeReady && news.length) {
+    toast('🏅 달성! 📜 퀘스트 탭에서 보상 받기', news);
+    $('toasts').lastChild.classList.add('q');
+    for (const f of news) log(`🏅 달성: ${f}`, 'y');
+  }
+  noticeReady = true;
+}
+
+function claimAch(id) {
+  const a = ACH[id];
+  if (!a || !achReady(a)) return;
+  const r = a.tiers[achStep(a)][1];
+  withDiff(`🏅 ${a.ic} ${a.name} 보상!`, () => { giveReward(r); S.ach[id] = achStep(a) + 1; });
+  log(`🏅 ${a.name} 보상: ${rewardText(r)}`, 'y');
+  save(); renderStatic();
+}
+function claimDaily(i) {
+  const q = S.daily.list[i];
+  if (!q || q.claimed || q.prog < q.need) return;
+  q.claimed = true;
+  S.gold += q.gold;
+  log(`📅 오늘의 퀘스트 보상: 💰 ${fmt(q.gold)}`, 'y');
+  save(); renderStatic();
+}
+function claimBonus() {
+  if (S.daily.bonus || !S.daily.list.every(q => q.claimed)) return;
+  S.daily.bonus = true;
+  DAILY_BONUS.forEach(giveReward);
+  track('dailyAll');
+  log(`🎁 오늘의 퀘스트 완주! ${DAILY_BONUS.map(rewardText).join(', ')}`, 'y');
+  save(); renderStatic();
+}
+
+function renderQuests() {
+  const bar = (cur, need) => `<div class="qbar"><i style="width:${Math.min(100, cur / need * 100)}%"></i><span>${fmt(Math.min(cur, need))} / ${fmt(need)}</span></div>`;
+  const d = S.daily;
+  $('dailyList').innerHTML = d.list.map((q, i) => {
+    const p = DAILY_POOL.find(x => x.k === q.k), done = q.prog >= q.need;
+    return `<div class="quest ${q.claimed ? 'claimed' : done ? 'done' : ''}"><div class="ic">${p.ic}</div>` +
+      `<div><div class="nm">${p.name}</div><div class="ds">${p.txt(q.need)} · 보상 💰 ${fmt(q.gold)}</div>${bar(q.prog, q.need)}</div>` +
+      `<button class="btn sm" data-claimd="${i}" ${done && !q.claimed ? '' : 'disabled'}>${q.claimed ? '✅ 받음' : '보상 받기'}</button></div>`;
+  }).join('');
+  const all = d.list.every(q => q.claimed);
+  $('dailyBonus').innerHTML = `<span>🎁 3개 모두 받으면 보너스: <b>${DAILY_BONUS.map(rewardText).join(', ')}</b></span>` +
+    `<button class="btn sm alt" data-bonus="1" ${all && !d.bonus ? '' : 'disabled'}>${d.bonus ? '✅ 받음' : '보너스 받기'}</button>`;
+  const now = new Date(), mid = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const mins = Math.ceil((mid - now) / 60000);
+  $('qReset').textContent = `새 퀘스트까지 ${Math.floor(mins / 60)}시간 ${mins % 60}분`;
+
+  let total = 0, got = 0;
+  $('achList').innerHTML = ACHS.map(a => {
+    const step = achStep(a), maxed = step >= a.tiers.length;
+    total += a.tiers.length; got += step;
+    const tiers = a.tiers.map((_, i) => i < step ? '★' : '☆').join('');
+    const [goal, r] = maxed ? a.tiers[a.tiers.length - 1] : a.tiers[step];
+    const ready = achReady(a);
+    return `<div class="quest ${maxed ? 'claimed' : ready ? 'done' : ''}"><div class="ic">${a.ic}</div>` +
+      `<div><div class="nm">${a.name} <span class="tiers">${tiers}</span></div>` +
+      `<div class="ds">${a.desc} ${achGoalText(a, goal)}${maxed ? ' · 모두 달성!' : ` · 보상 ${rewardText(r)}`}</div>${bar(a.val(), goal)}</div>` +
+      `<button class="btn sm" data-claim="${a.id}" ${ready ? '' : 'disabled'}>${maxed ? '🏆 완료' : '보상 받기'}</button></div>`;
+  }).join('');
+  $('achCount').textContent = `★ ${got} / ${total}`;
+
+  const claimable = d.list.filter(q => q.prog >= q.need && !q.claimed).length + (all && !d.bonus ? 1 : 0) + ACHS.filter(achReady).length;
+  $('qDot').style.display = claimable ? 'inline-block' : 'none';
+  $('qDot').textContent = claimable;
 }
 
 // ===================== 화면 =====================
@@ -1215,17 +1539,25 @@ function renderStatic() {
     `<button class="theme ${S.theme === t.id ? 'sel' : ''}" data-theme="${t.id}" style="background:${t.bg};color:${t.fg}">${t.name}</button>`
   ).join('');
 
+  // 퀘스트·업적
+  ensureDaily();
+  checkNew();
+  renderQuests();
+
   renderHud();
 }
 
 // ===================== 입력 =====================
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-learn],[data-enh],[data-zone],[data-theme],[data-sk],[data-use],[data-buy],[data-br],.tab');
+  const t = e.target.closest('[data-learn],[data-enh],[data-zone],[data-theme],[data-sk],[data-use],[data-buy],[data-br],[data-claim],[data-claimd],[data-bonus],.tab');
   if (!t) return;
   if (t.dataset.learn) learn(t.dataset.learn);
   else if (t.dataset.enh) enhance(t.dataset.enh);
   else if (t.dataset.sk) useSkill(t.dataset.sk);
   else if (t.dataset.use) useItem(t.dataset.use);
+  else if (t.dataset.claim) claimAch(t.dataset.claim);
+  else if (t.dataset.claimd !== undefined) claimDaily(+t.dataset.claimd);
+  else if (t.dataset.bonus) claimBonus();
   else if (t.dataset.buy) buyItem(t.dataset.buy, +(t.dataset.n || 1));
   else if (t.dataset.br !== undefined) { treeBr = +t.dataset.br; renderStatic(); }
   else if (t.dataset.zone !== undefined) {
@@ -1255,6 +1587,7 @@ $('btnWipe').addEventListener('click', () => {
   if (b.dataset.confirm) {
     const theme = S.theme;
     S = fresh(); S.theme = theme; mob = null; respawn = 0.5;
+    noticed.clear(); noticeReady = false;
     for (const k in cds) cds[k] = 0;
     for (const k in buff) buff[k] = 0;
     delete b.dataset.confirm; b.textContent = '🗑️ 처음부터 다시';
@@ -1325,6 +1658,8 @@ setInterval(() => {
   renderHud();
 }, DT * 1000);
 setInterval(save, 5000);
+// 자정이 지나면 새 퀘스트로 바꾸고, 남은 시간 글자도 갱신
+setInterval(() => { if (ensureDaily()) { log('📅 새로운 오늘의 퀘스트가 나왔어요!', 'y'); renderStatic(); } else renderQuests(); }, 20000);
 
 resizeFx();
 log('⚔️ 그RPG에 오신 걸 환영해요! 몬스터를 클릭하거나 Space로 공격하세요.', 'y');
