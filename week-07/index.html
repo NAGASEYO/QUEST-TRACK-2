@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>산타 대타</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; color: #f4f1ff;
+    font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif;
+    background: radial-gradient(circle at 50% 0%, #1d2b5a, #070b1d 70%);
+    display: flex; flex-direction: column; align-items: center;
+  }
+  header { width: min(960px, 100%); display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; }
+  header h1 { margin: 0; font-size: 1.3rem; color: #ffd75e; letter-spacing: 1px; }
+  #wrap { position: relative; width: min(960px, 100%); padding: 0 8px; }
+  canvas { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 12px; background: #0b1230; touch-action: manipulation; }
+  .screen {
+    position: absolute; inset: 0 8px; display: flex; align-items: center; justify-content: center;
+    background: rgba(6, 9, 28, .78); border-radius: 12px; padding: 12px; overflow: auto;
+  }
+  .screen[hidden] { display: none; }
+  .card {
+    background: #fffaf0; color: #2b1d14; border: 4px solid #c0392b; border-radius: 16px;
+    padding: 16px 20px; max-width: 540px; width: 100%; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,.5);
+  }
+  .card .big { font-size: 56px; line-height: 1.1; }
+  .card h2 { margin: 6px 0; color: #b3261e; }
+  .card p { line-height: 1.6; margin: 8px 0; }
+  .talk { display: grid; grid-template-columns: 80px 1fr; gap: 12px; text-align: left; align-items: center; min-height: 110px; }
+  .talk .big { text-align: center; }
+  .talk .who { font-weight: bold; color: #2e7d4f; }
+  .talk .page { font-size: .75rem; color: #8a7a6a; }
+  .btn {
+    font: inherit; font-weight: bold; border: none; border-radius: 12px; padding: 10px 18px; margin: 4px;
+    cursor: pointer; background: #c0392b; color: #fff; box-shadow: 0 4px 0 #7d1f17;
+  }
+  .btn.sub { background: #2e7d4f; box-shadow: 0 4px 0 #1b4d30; }
+  .btn:active { transform: translateY(3px); box-shadow: none; }
+  .pad { display: flex; gap: 10px; width: min(960px, 100%); padding: 10px 8px; }
+  .pad .btn { flex: 1; padding: 14px 6px; font-size: 1.1rem; margin: 0; user-select: none; -webkit-user-select: none; }
+  .pad small { display: block; font-weight: normal; font-size: .75rem; opacity: .85; }
+  #mute { background: transparent; border: 2px solid #ffd75e; color: #ffd75e; border-radius: 10px; font-size: 1.1rem; padding: 4px 10px; cursor: pointer; }
+  ul.how { text-align: left; padding-left: 20px; line-height: 1.7; margin: 8px 0; }
+  table.st { margin: 8px auto; border-collapse: collapse; }
+  table.st td { padding: 2px 12px; text-align: left; }
+  table.st td:last-child { text-align: right; font-weight: bold; }
+  .muted { color: #8a7a6a; font-size: .85rem; }
+  .legend { font-size: .85rem; color: #c9d3ff; text-align: center; padding: 0 8px 16px; }
+  @media (max-width: 700px) {
+    .screen { position: fixed; inset: 0; border-radius: 0; z-index: 10; }
+    .card .big { font-size: 44px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎅 산타 대타</h1>
+  <button id="mute" title="소리 켜기/끄기">🔊</button>
+</header>
+
+<div id="wrap">
+  <canvas id="cv"></canvas>
+  <div class="screen" id="screen"></div>
+</div>
+
+<div class="pad">
+  <button class="btn" id="bGift">🎁 선물 <small>😇 착한 아이 집 · Space / Z</small></button>
+  <button class="btn sub" id="bCoal">🪨 석탄 <small>😈 나쁜 아이 집 · X</small></button>
+</div>
+<div class="legend">😇 → 🎁 선물 · 😈 → 🪨 석탄 · 👀 불 켜진 집은 아이가 깨어 있어요. 아무것도 넣지 마세요!</div>
+
+<script>
+// ===================== 기본 =====================
+const $ = id => document.getElementById(id);
+const rnd = (a, b) => a + Math.random() * (b - a);
+const W = 800, H = 450;          // 캔버스 안의 좌표 크기 (화면 크기에 맞춰 늘어남)
+const GROUND = 405;              // 땅 높이
+const SX = 190;                  // 썰매가 있는 가로 위치 (선물은 여기서 똑바로 떨어짐)
+const GRAV = 900;                // 선물이 떨어지는 힘
+const HOUR = 12;                 // 게임 속 1시간 = 12초
+const HOURS = 8;                 // 밤 10시 ~ 아침 6시
+const BEST_KEY = 'santa-sub-best';
+
+const cv = $('cv'), g = cv.getContext('2d');
+function fit() {
+  const d = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = W * d; cv.height = H * d;
+  g.setTransform(d, 0, 0, d, 0, 0);
+}
+fit();
+addEventListener('resize', fit);
+
+// ===================== 이야기 =====================
+const STORY = [
+  ['🧝', '엘프 반장', '크, 큰일 났어요!! 산타 할아버지가… 파업을 선언했어요!'],
+  ['🎅', '산타', '올해 선물은 안 돌린다. 파업이다!'],
+  ['🎅', '산타', '요구 사항은 세 가지다.<br>① 굴뚝 좀 넓혀라.<br>② 쿠키 말고 따뜻한 국밥도 놔 둬라.<br>③ 루돌프 야근 수당 올려라!'],
+  ['🦌', '루돌프', '(고개를 격하게 끄덕끄덕)'],
+  ['🧝', '엘프 반장', '오늘 밤 안에 선물을 못 돌리면 크리스마스가 끝장이에요…'],
+  ['🧝', '엘프 반장', '거기 너! 썰매 탈 줄 알지? 오늘 하루만 산타 대타 좀 해 줘!'],
+  ['🙋', '나', '…내가?'],
+  ['🎅', '산타', '흥. 아침 6시까지 다 돌리면 파업을 다시 생각해 보마.<br>단, 아이들한테 들키면 끝이다!'],
+];
+
+// ===================== 소리 =====================
+let AC = null, muted = localStorage.getItem('santa-sub-mute') === '1';
+function sfx(k) {
+  if (muted) return;
+  try {
+    AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+    const notes = {
+      drop: [[660, .05]], good: [[784, .08], [1047, .14]], bad: [[220, .15], [165, .22]],
+      hour: [[880, .08], [1175, .1]], end: [[523, .12], [659, .12], [784, .12], [1047, .3]],
+    }[k];
+    let t = AC.currentTime;
+    for (const [f, d] of notes) {
+      const o = AC.createOscillator(), gn = AC.createGain();
+      o.type = k === 'bad' ? 'sawtooth' : 'triangle';
+      o.frequency.value = f;
+      gn.gain.setValueAtTime(.12, t);
+      gn.gain.exponentialRampToValueAtTime(.001, t + d);
+      o.connect(gn).connect(AC.destination);
+      o.start(t); o.stop(t + d);
+      t += d;
+    }
+  } catch (e) {}
+}
+function renderMute() { $('mute').textContent = muted ? '🔇' : '🔊'; }
+$('mute').addEventListener('click', () => { muted = !muted; localStorage.setItem('santa-sub-mute', muted ? '1' : '0'); renderMute(); });
+renderMute();
+
+// ===================== 세상 (집, 눈, 별) =====================
+const STARS = Array.from({ length: 60 }, () => [Math.random() * W, Math.random() * 240, Math.random() * 1.5 + .5]);
+const FLAKES = Array.from({ length: 90 }, () => ({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 2 + 1, s: rnd(20, 60) }));
+const FAR = Array.from({ length: 11 }, (_, i) => 50 + (i * 37) % 80);
+const HOUSE_COLORS = ['#7a4b3a', '#4d5d7a', '#6b7a4d', '#8a6d3b', '#5b4a7a'];
+const ROOF_COLORS = ['#8b2330', '#2f5d3a', '#3b3b5a'];
+let houses = [], farOff = 0, clockT = 0;
+let G = null;   // 게임 중일 때의 상태
+
+function makeHouse(x) {
+  const w = rnd(100, 150) | 0, h = rnd(70, 150) | 0, roof = rnd(30, 46) | 0, cw = 26;
+  const cx = (Math.random() < .5 ? rnd(14, w / 2 - cw - 4) : rnd(w / 2 + 4, w - cw - 14)) | 0;
+  const early = !G || G.t < HOUR, r = Math.random();
+  const type = early ? (r < .7 ? 'nice' : 'bad') : r < .55 ? 'nice' : r < .8 ? 'bad' : 'awake';
+  return {
+    x, w, h, roof, cx, cw, top: GROUND - h - roof - 8, type, got: null, res: null, done: false,
+    col: HOUSE_COLORS[Math.random() * 5 | 0], rc: ROOF_COLORS[Math.random() * 3 | 0],
+  };
+}
+function fillHouses() {
+  let right = houses.length ? houses[houses.length - 1].x + houses[houses.length - 1].w : -10;
+  while (right < W + 300) {
+    const hs = makeHouse(right + rnd(50, 170));
+    houses.push(hs);
+    right = hs.x + hs.w;
+  }
+}
+fillHouses();
+
+const running = () => G && G.running;
+const speed = () => running() ? 170 + 22 * Math.min(HOURS - 1, Math.floor(G.t / HOUR)) : 110;
+const sleighY = () => 95 + Math.sin(clockT * 2) * 6;
+const roofY = (hs, x) => GROUND - hs.h - hs.roof * (1 - Math.abs(x - hs.x - hs.w / 2) / (hs.w / 2));
+const mult = () => Math.min(5, 1 + Math.floor(G.combo / 5));
+
+// 지금 떨어뜨리면 굴뚝에 들어가는 집 (연습 시간 표시와 시험용)
+function aimHouse() {
+  const y0 = sleighY() + 12;
+  for (const hs of houses) {
+    if (hs.got || hs.done) continue;
+    const dy = hs.top - y0;
+    if (dy <= 0) continue;
+    const p = hs.x + hs.cx - speed() * Math.sqrt(2 * dy / GRAV);
+    if (SX >= p + 3 && SX <= p + hs.cw - 3) return hs;
+  }
+  return null;
+}
+
+// ===================== 게임 =====================
+function newGame() {
+  houses = [];
+  G = {
+    t: 0, score: 0, combo: 0, best: 0, hearts: 3, correct: 0, wrong: 0, missed: 0, seen: 0, safe: 0,
+    gifts: [], pops: [], cool: 0, running: true, lastHour: 0, shake: 0, banner: null, why: '',
+  };
+  fillHouses();
+  banner('밤 10시 · 연습 시간', '🎯 "지금!" 이 뜰 때 떨어뜨려 봐요');
+  hide();
+}
+function banner(text, sub) { G.banner = { text, sub: sub || '', life: 2.6 }; }
+function pop(x, y, text, col) { G.pops.push({ x, y, text, col, life: 1.3 }); }
+function sparks(x, y) {
+  for (let i = 0; i < 14; i++) G.pops.push({ x, y, vx: rnd(-120, 120), vy: rnd(-220, -60), spark: true, col: ['#ffe066', '#ff6b6b', '#7dff9a', '#fff'][i % 4], life: rnd(.4, .8) });
+}
+
+function drop(kind) {
+  if (!running() || G.cool > 0) return;
+  G.cool = .22;
+  G.gifts.push({ x: SX, y: sleighY() + 12, vy: 0, kind });
+  sfx('drop');
+}
+
+function deliver(hs, gf) {
+  const px = hs.x + hs.cx + hs.cw / 2, py = hs.top - 34;
+  if (hs.got) { pop(px, py, '이미 줬어요', '#ccc'); return; }
+  hs.got = gf.kind;
+  if (hs.type === 'awake') {
+    G.hearts--; G.seen++; G.combo = 0; G.shake = .4; hs.res = '😱';
+    pop(px, py, '👀 들켰다!', '#ff6b6b'); sfx('bad');
+    if (G.hearts <= 0) end('seen');
+    return;
+  }
+  const good = (hs.type === 'nice') === (gf.kind === 'gift');
+  if (good) {
+    G.correct++; G.combo++; G.best = Math.max(G.best, G.combo);
+    const m = mult(), pts = 100 * m;
+    G.score += pts; hs.res = '✅';
+    pop(px, py, `+${pts}${m > 1 ? ` (x${m})` : ''}`, '#ffe066');
+    sparks(px, hs.top); sfx('good');
+  } else {
+    G.wrong++; G.combo = 0; hs.res = '❌';
+    pop(px, py, hs.type === 'nice' ? '😭 석탄이라니!' : '😈 나쁜 아이가 신났다', '#ffa0a0'); sfx('bad');
+  }
+}
+
+function update(dt) {
+  clockT += dt;
+  const v = speed();
+  for (const hs of houses) hs.x -= v * dt;
+  farOff = (farOff + v * .25 * dt) % 90;
+  houses = houses.filter(hs => hs.x + hs.w > -30);
+  fillHouses();
+  for (const f of FLAKES) {
+    f.y += f.s * dt; f.x -= (v * .15 + 10) * dt;
+    if (f.y > H) { f.y = -5; f.x = Math.random() * W; }
+    if (f.x < -5) f.x = W + 5;
+  }
+  if (!G) return;
+  G.shake = Math.max(0, G.shake - dt);
+  if (G.banner && (G.banner.life -= dt) <= 0) G.banner = null;
+  for (const p of G.pops) {
+    p.life -= dt;
+    if (p.spark) { p.vy += 500 * dt; p.x += p.vx * dt; p.y += p.vy * dt; } else p.y -= 30 * dt;
+  }
+  G.pops = G.pops.filter(p => p.life > 0);
+  if (!G.running) return;
+
+  G.t += dt; G.cool -= dt;
+  const hr = Math.floor(G.t / HOUR);
+  if (hr > G.lastHour && hr < HOURS) {
+    G.lastHour = hr;
+    const sub = hr === 1 ? '연습 끝! 이제 👀 깨어 있는 집이 나와요' : '썰매가 빨라져요';
+    banner(hr === 2 ? '자정 · 메리 크리스마스!' : hr === 7 ? '새벽 5시 · 해 뜨기 1시간 전!' : `${clockText()}`, sub);
+    sfx('hour');
+  }
+
+  // 떨어지는 선물
+  for (const gf of G.gifts) {
+    const py = gf.y;
+    gf.vy += GRAV * dt; gf.y += gf.vy * dt;
+    for (const hs of houses) {
+      const c0 = hs.x + hs.cx;
+      if (py < hs.top && gf.y >= hs.top && gf.x >= c0 - 4 && gf.x <= c0 + hs.cw + 4) { deliver(hs, gf); gf.dead = true; break; }
+    }
+    if (gf.dead) continue;
+    for (const hs of houses) {
+      if (gf.x >= hs.x && gf.x <= hs.x + hs.w && gf.y >= roofY(hs, gf.x)) { gf.dead = true; pop(gf.x, gf.y - 20, '지붕에 쿵!', '#ccd'); break; }
+    }
+    if (!gf.dead && gf.y >= GROUND) { gf.dead = true; pop(gf.x, GROUND - 20, '눈밭에 퍽', '#ccd'); }
+  }
+  G.gifts = G.gifts.filter(gf => !gf.dead);
+  if (!G.running) return;
+
+  // 썰매를 지나간 집 정리
+  for (const hs of houses) {
+    if (hs.done || hs.x + hs.cx + hs.cw >= SX - 50) continue;
+    hs.done = true;
+    if (hs.type === 'awake') {
+      if (!hs.got) { G.safe++; G.score += 30; hs.res = '🤫'; pop(hs.x + hs.cx, hs.top - 34, '🤫 +30', '#9fe8ff'); }
+    } else if (!hs.got) {
+      G.missed++; G.combo = 0; hs.res = '💨';
+      pop(hs.x + hs.cx, hs.top - 34, '놓쳤다', '#aab');
+    }
+  }
+  if (G.t >= HOUR * HOURS) end('dawn');
+}
+
+function clockText() {
+  const mins = Math.min(HOURS * 60, Math.floor(G.t / HOUR * 60));
+  const hh = (22 + Math.floor(mins / 60)) % 24, mm = Math.floor(mins % 60 / 10) * 10;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+// ===================== 그리기 =====================
+function mix(a, b, t) {
+  const p = s => [1, 3, 5].map(i => parseInt(s.slice(i, i + 2), 16));
+  const A = p(a), B = p(b);
+  return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * t)).join(',')})`;
+}
+function emoji(ch, x, y, size) {
+  g.font = `${size}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(ch, x, y);
+}
+function text(s, x, y, size, col, align = 'center') {
+  g.font = `bold ${size}px "Malgun Gothic","Apple SD Gothic Neo",sans-serif`;
+  g.textAlign = align; g.textBaseline = 'middle';
+  g.lineWidth = 4; g.strokeStyle = 'rgba(0,0,0,.6)'; g.strokeText(s, x, y);
+  g.fillStyle = col; g.fillText(s, x, y);
+}
+function drawHouse(hs) {
+  const x = hs.x, wy = GROUND - hs.h;
+  // 굴뚝
+  g.fillStyle = '#8b3a2b'; g.fillRect(x + hs.cx, hs.top, hs.cw, wy - hs.top + 2);
+  g.fillStyle = '#6d2a1f'; g.fillRect(x + hs.cx - 3, hs.top, hs.cw + 6, 7);
+  g.fillStyle = '#f4f8ff'; g.fillRect(x + hs.cx - 3, hs.top - 3, hs.cw + 6, 4);
+  // 벽
+  g.fillStyle = hs.col; g.fillRect(x, wy, hs.w, hs.h);
+  // 지붕 + 눈
+  g.fillStyle = hs.rc;
+  g.beginPath(); g.moveTo(x - 8, wy + 2); g.lineTo(x + hs.w / 2, wy - hs.roof); g.lineTo(x + hs.w + 8, wy + 2); g.fill();
+  g.strokeStyle = '#f4f8ff'; g.lineWidth = 5;
+  g.beginPath(); g.moveTo(x - 8, wy + 1); g.lineTo(x + hs.w / 2, wy - hs.roof); g.lineTo(x + hs.w + 8, wy + 1); g.stroke();
+  // 창문 (깨어 있는 집은 불이 켜짐)
+  const lit = hs.type === 'awake';
+  if (lit) {
+    const gl = g.createRadialGradient(x + hs.w / 2, wy + hs.h * .35, 5, x + hs.w / 2, wy + hs.h * .35, hs.w * .8);
+    gl.addColorStop(0, 'rgba(255,215,94,.35)'); gl.addColorStop(1, 'rgba(255,215,94,0)');
+    g.fillStyle = gl; g.fillRect(x - hs.w * .3, wy - 20, hs.w * 1.6, hs.h + 20);
+  }
+  for (const k of [0, 1]) {
+    const wx = x + (k ? hs.w * .62 : hs.w * .14), wyy = wy + hs.h * .2, ww = hs.w * .24, wh = Math.min(30, hs.h * .28);
+    g.fillStyle = lit ? '#ffd75e' : '#1d2547'; g.fillRect(wx, wyy, ww, wh);
+    g.strokeStyle = '#2a1a10'; g.lineWidth = 2; g.strokeRect(wx, wyy, ww, wh);
+    g.beginPath(); g.moveTo(wx + ww / 2, wyy); g.lineTo(wx + ww / 2, wyy + wh); g.stroke();
+  }
+  // 문과 리스
+  g.fillStyle = '#3a2418'; g.fillRect(x + hs.w / 2 - 11, GROUND - 30, 22, 30);
+  g.strokeStyle = '#2e8b57'; g.lineWidth = 3; g.beginPath(); g.arc(x + hs.w / 2, GROUND - 20, 5, 0, Math.PI * 2); g.stroke();
+  // 이 집에 줄 것 표시
+  const ic = hs.res || { nice: '😇', bad: '😈', awake: '👀' }[hs.type];
+  emoji(ic, x + hs.cx + hs.cw / 2, hs.top - 16, 22);
+}
+function drawSleigh() {
+  const y = sleighY(), x = SX;
+  g.strokeStyle = '#c9a25a'; g.lineWidth = 1.5;
+  g.beginPath(); g.moveTo(x + 18, y - 2); g.lineTo(x + 62, y - 8); g.stroke();
+  // 루돌프 (오른쪽을 보게 뒤집어 그림)
+  g.save(); g.translate(x + 80, y - 10); g.scale(-1, 1); emoji('🦌', 0, 0, 34); g.restore();
+  g.fillStyle = '#ff3b3b'; g.beginPath(); g.arc(x + 97, y - 13, 3.5, 0, Math.PI * 2); g.fill();
+  // 썰매 (직접 그림)
+  g.fillStyle = '#c0392b';
+  g.beginPath(); g.moveTo(x - 30, y - 14); g.lineTo(x + 22, y - 14); g.lineTo(x + 18, y + 6); g.lineTo(x - 24, y + 6); g.closePath(); g.fill();
+  g.fillStyle = '#ffd75e'; g.fillRect(x - 30, y - 16, 52, 4);
+  g.strokeStyle = '#ffd75e'; g.lineWidth = 3;
+  g.beginPath(); g.moveTo(x - 30, y + 12); g.lineTo(x + 20, y + 12); g.quadraticCurveTo(x + 32, y + 12, x + 30, y + 2); g.stroke();
+  g.lineWidth = 2; g.beginPath(); g.moveTo(x - 18, y + 6); g.lineTo(x - 18, y + 12); g.moveTo(x + 8, y + 6); g.lineTo(x + 8, y + 12); g.stroke();
+  emoji('🎒', x - 20, y - 24, 20);
+  emoji('🧑‍🎄', x + 2, y - 28, 30);
+}
+function draw() {
+  g.save();
+  if (G && G.shake > 0) g.translate(rnd(-6, 6), rnd(-4, 4));
+  const dawn = G ? Math.max(0, Math.min(1, (G.t / HOUR - 6.5) / 1.5)) : 0;
+  const sky = g.createLinearGradient(0, 0, 0, GROUND);
+  sky.addColorStop(0, mix('#0a1033', '#3b5aa8', dawn));
+  sky.addColorStop(1, mix('#22306b', '#f4a76a', dawn));
+  g.fillStyle = sky; g.fillRect(-10, -10, W + 20, H + 20);
+  g.fillStyle = `rgba(255,255,255,${.9 * (1 - dawn)})`;
+  for (const [x, y, r] of STARS) { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); }
+  // 달
+  g.fillStyle = 'rgba(255,248,208,.15)'; g.beginPath(); g.arc(660, 70, 46, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fff8d0'; g.beginPath(); g.arc(660, 70, 30, 0, Math.PI * 2); g.fill();
+  // 먼 건물
+  g.fillStyle = mix('#141a44', '#5a5f8a', dawn);
+  FAR.forEach((h, i) => { const x = i * 90 - farOff - 45; g.fillRect(x, GROUND - 30 - h, 70, h + 30); });
+  // 땅
+  g.fillStyle = '#e8eef9'; g.fillRect(-10, GROUND, W + 20, H - GROUND + 10);
+  g.fillStyle = '#c8d4ec'; g.fillRect(-10, GROUND, W + 20, 4);
+
+  for (const hs of houses) drawHouse(hs);
+
+  if (running()) {
+    // 조준선
+    g.setLineDash([4, 8]); g.strokeStyle = 'rgba(255,255,255,.25)'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(SX, sleighY() + 20); g.lineTo(SX, GROUND); g.stroke(); g.setLineDash([]);
+    // 연습 시간: 지금 떨어뜨리면 들어가는 순간 알려 줌
+    if (G.t < HOUR && aimHouse()) text('🎯 지금!', SX + 60, sleighY() + 34, 18, '#7dff9a');
+  }
+  if (G) for (const gf of G.gifts) emoji(gf.kind === 'gift' ? '🎁' : '🪨', gf.x, gf.y, 22);
+  drawSleigh();
+
+  if (G) {
+    for (const p of G.pops) {
+      g.globalAlpha = Math.min(1, p.life * 2);
+      if (p.spark) { g.fillStyle = p.col; g.fillRect(p.x - 2, p.y - 2, 4, 4); }
+      else text(p.text, p.x, p.y, 16, p.col);
+      g.globalAlpha = 1;
+    }
+    // 위쪽 정보
+    g.fillStyle = 'rgba(0,0,0,.35)'; g.fillRect(0, 0, W, 34);
+    g.fillStyle = '#ffd75e'; g.fillRect(0, 32, W * Math.min(1, G.t / (HOUR * HOURS)), 2);
+    text(`🕙 ${clockText()}`, 12, 17, 17, '#fff', 'left');
+    text(`⭐ ${G.score.toLocaleString()}`, 150, 17, 17, '#ffe066', 'left');
+    if (G.combo >= 2) text(`🔥 ${G.combo}연속 x${mult()}`, 290, 17, 15, '#ff9f43', 'left');
+    text('❤️'.repeat(Math.max(0, G.hearts)) + '🤍'.repeat(3 - Math.max(0, G.hearts)), W - 12, 17, 17, '#fff', 'right');
+    if (G.banner) {
+      g.globalAlpha = Math.min(1, G.banner.life);
+      text(G.banner.text, W / 2, 175, 34, '#fff');
+      if (G.banner.sub) text(G.banner.sub, W / 2, 212, 18, '#ffe9a8');
+      g.globalAlpha = 1;
+    }
+  }
+  // 눈
+  g.fillStyle = 'rgba(255,255,255,.85)';
+  for (const f of FLAKES) { g.beginPath(); g.arc(f.x, f.y, f.r, 0, Math.PI * 2); g.fill(); }
+  g.restore();
+}
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(.05, (now - last) / 1000);
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ===================== 화면 (제목, 이야기, 설명, 결말) =====================
+let si = 0;
+const best = () => +(localStorage.getItem(BEST_KEY) || 0);
+function show(html) { $('screen').innerHTML = html; $('screen').hidden = false; }
+function hide() { $('screen').hidden = true; }
+
+function title() {
+  show(`<div class="card"><div class="big">🎅🪧</div><h2>산타 대타</h2>
+    <p>크리스마스이브, 산타가 <b>파업</b>을 선언했다.<br>아침 6시까지 내가 대신 선물을 돌려야 한다!</p>
+    <button class="btn" data-go="story">시작하기</button>
+    ${best() ? `<p class="muted">최고 점수 ⭐ ${best().toLocaleString()}</p>` : ''}</div>`);
+}
+function story() {
+  const [ic, who, line] = STORY[si];
+  show(`<div class="card"><div class="talk"><div class="big">${ic}</div><div>
+    <div class="who">${who}</div><p>${line}</p><div class="page">${si + 1} / ${STORY.length}</div></div></div>
+    <button class="btn" data-go="next">다음 ▶</button><button class="btn sub" data-go="howto">건너뛰기</button></div>`);
+}
+function howto() {
+  show(`<div class="card"><div class="big">🛷</div><h2>배달 방법</h2><ul class="how">
+    <li>😇 <b>착한 아이</b> 집 굴뚝에는 🎁 <b>선물</b> (Space · Z · 왼쪽 버튼)</li>
+    <li>😈 <b>나쁜 아이</b> 집 굴뚝에는 🪨 <b>석탄</b> (X · 오른쪽 버튼)</li>
+    <li>👀 <b>불 켜진 집</b>은 아이가 깨어 있어요. 아무것도 넣지 말고 지나가면 +30점. 넣으면 들켜서 ❤️ 하나를 잃어요.</li>
+    <li>선물은 썰매 밑으로 <b>똑바로</b> 떨어져요. 굴뚝이 오기 <b>조금 전에</b> 떨어뜨리세요.</li>
+    <li>연달아 맞히면 점수가 최대 5배! 밤이 깊을수록 썰매가 빨라져요.</li></ul>
+    <button class="btn" data-go="play">출발! 🦌</button></div>`);
+}
+function ending() {
+  const total = G.correct + G.wrong + G.missed, rate = total ? G.correct / total : 0;
+  if (G.why === 'seen') return ['🙀', '들켜 버렸다!', '아이들이 "산타 할아버지가 아니잖아!" 하고 소리쳤어요. 소문이 퍼지자 산타는 파업을 1년 더 하기로 했대요…', rate];
+  if (rate >= .9) return ['🎅', '파업 철회!', '산타가 감동해서 눈물을 흘렸어요. "너, 내년부터 부산타 해라." 루돌프 야근 수당도 네 덕분에 올랐대요.', rate];
+  if (rate >= .7) return ['😄', '무사히 크리스마스!', '몇 집은 놓쳤지만 아이들은 아침에 선물을 보고 기뻐했어요. 산타: "흠… 내년엔 같이 돌자."', rate];
+  if (rate >= .4) return ['😥', '민원 폭주', '"우리 집엔 왜 안 왔어요?" 북극 고객센터 전화에 불이 났어요. 엘프 반장이 밤새 사과 편지를 쓰고 있어요.', rate];
+  return ['🌨️', '크리스마스 대참사', '선물은 대부분 눈밭에 떨어졌어요. 다음 날 동네 강아지들만 신났대요.', rate];
+}
+function end(why) {
+  if (!G.running) return;
+  G.running = false; G.why = why;
+  const old = best(), isNew = G.score > old;
+  if (isNew) localStorage.setItem(BEST_KEY, G.score);
+  const [ic, head, body, rate] = ending();
+  sfx(why === 'seen' ? 'bad' : 'end');
+  setTimeout(() => show(`<div class="card"><div class="big">${ic}</div><h2>${head}</h2><p>${body}</p>
+    <table class="st">
+      <tr><td>🎁 제대로 배달</td><td>${G.correct}집</td></tr>
+      <tr><td>❌ 잘못 배달</td><td>${G.wrong}집</td></tr>
+      <tr><td>💨 놓친 집</td><td>${G.missed}집</td></tr>
+      <tr><td>🤫 조용히 지나간 집</td><td>${G.safe}집</td></tr>
+      <tr><td>👀 들킨 횟수</td><td>${G.seen}번</td></tr>
+      <tr><td>📦 배달 성공률</td><td>${Math.round(rate * 100)}%</td></tr>
+      <tr><td>🔥 최고 연속</td><td>${G.best}번</td></tr>
+      <tr><td>⭐ 점수</td><td>${G.score.toLocaleString()}${isNew ? ' ✨ 최고 기록!' : ''}</td></tr>
+    </table>
+    <button class="btn" data-go="play">다시 하기</button><button class="btn sub" data-go="story">이야기 다시 보기</button></div>`), 900);
+}
+
+$('screen').addEventListener('click', e => {
+  const b = e.target.closest('[data-go]');
+  if (!b) return;
+  const go = b.dataset.go;
+  if (go === 'story') { si = 0; story(); }
+  else if (go === 'next') { si++; si < STORY.length ? story() : howto(); }
+  else if (go === 'howto') howto();
+  else if (go === 'play') newGame();
+});
+
+// ===================== 조작 =====================
+document.addEventListener('keydown', e => {
+  if (!$('screen').hidden) {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); const b = $('screen').querySelector('.btn'); if (b) b.click(); }
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if (k === ' ' || k === 'z') { e.preventDefault(); drop('gift'); }
+  else if (k === 'x') drop('coal');
+});
+for (const [id, kind] of [['bGift', 'gift'], ['bCoal', 'coal']]) {
+  $(id).addEventListener('pointerdown', e => { e.preventDefault(); drop(kind); });
+}
+
+title();
+</script>
+</body>
+</html>
