@@ -217,19 +217,43 @@ async function main() {
     await a.js(`document.getElementById('stopBtn').click(),true`);
     ok(await b.until(`${text('quizBanner')}.includes('그만뒀어요. (정답: 기차)')`) >= 0, '퀴즈: 낸 사람이 그만두면 모두에게 정답이 공개된다', await b.js(text('quizBanner')));
 
-    // 6. 같은 사람이 탭 두 개 → 하나만 닫기
+    // 6. 같은 사람(B)이 탭 두 개로 들어왔다가 하나만 닫기 / 둘 다 닫기
+    //    (나중에 연 탭을 먼저 닫는 경우와, 먼저 연 탭을 먼저 닫는 경우를 둘 다 본다)
+    const label = (name) => `(()=>{const li=[...document.querySelectorAll('#people li')].find(l=>l.querySelector('.pname').textContent.replace(' (나)','')===${JSON.stringify(name)});return li?li.querySelector('.state').textContent:'없음'})()`;
+    // ms 동안 0.1초마다 A 화면을 보고, B 가 한 번이라도 "나가 있음" 으로 바뀌면 그 횟수를 센다
+    const offCount = async (ms) => {
+      let n = 0;
+      for (const t0 = Date.now(); Date.now() - t0 < ms;) { if ((await a.js(personState('시험B'))) !== 'on') n++; await sleep(100); }
+      return n;
+    };
+    const SOON = 3000;   // "곧바로" = 3초 안
+    let w;
     const b2 = await B.tab(BASE + '#' + code);
     ok(await b2.until(visible('room'), 20000) >= 0, '같은 브라우저로 돌아오면 같은 사람으로 알아보고 방에 바로 들어간다', await b2.js(text('error')));
     ok(await b2.until(hasMsg(m1)) >= 0, '새 탭에도 지난 대화가 보인다');
     await sleep(1500);
     await b2.close();
-    await sleep(4000);
-    ok(await a.js(personState('시험B')) === 'on', 'B 가 탭 두 개 중 하나만 닫으면 계속 "들어와 있음"', await a.js(personState('시험B')));
-
-    // 7. 남은 탭도 닫기 → 곧바로 나감
+    let n = await offCount(6000);
+    ok(n === 0 && await a.js(label('시험B')) === '들어와 있음', '탭 두 개 중 나중에 연 탭만 닫으면 6초 동안 한 번도 안 바뀌고 계속 "들어와 있음"', `나가 있음으로 보인 횟수 ${n}`);
     await b.close();
-    let w = await a.until(`${personState('시험B')}==='off'`, 15000);
-    ok(w >= 0, `③ B 가 탭을 닫으면 A 화면에서 "나감" (${w}ms)`, await a.js(personState('시험B')));
+    w = await a.until(`${personState('시험B')}==='off'`, 15000);
+    ok(w >= 0 && w <= SOON, `남은 탭도 닫으면 A 화면에서 곧바로 "나가 있음" (${w}ms)`, await a.js(personState('시험B')));
+    ok(await a.js(label('시험B')) === '나가 있음', '화면 글이 "나가 있음"', await a.js(label('시험B')));
+
+    // 7. 다시 두 탭 → 이번엔 먼저 연 탭을 먼저 닫기
+    const b4 = await B.tab(BASE + '#' + code);
+    await b4.until(visible('room'), 20000);
+    w = await a.until(`${personState('시험B')}==='on'`, 15000);
+    ok(w >= 0, `③ B 가 돌아오면 다시 "들어와 있음" (${w}ms)`);
+    const b5 = await B.tab(BASE + '#' + code);
+    await b5.until(visible('room'), 20000);
+    await sleep(1500);
+    await b4.close();
+    n = await offCount(6000);
+    ok(n === 0 && await a.js(label('시험B')) === '들어와 있음', '탭 두 개 중 먼저 연 탭만 닫아도 6초 동안 계속 "들어와 있음"', `나가 있음으로 보인 횟수 ${n}`);
+    await b5.close();
+    w = await a.until(`${personState('시험B')}==='off'`, 15000);
+    ok(w >= 0 && w <= SOON, `둘 다 닫으면 곧바로 "나가 있음" (${w}ms)`);
 
     // 8. 돌아오면 다시 들어옴
     let b3 = await B.tab(BASE + '#' + code);
@@ -237,10 +261,10 @@ async function main() {
     w = await a.until(`${personState('시험B')}==='on'`, 15000);
     ok(w >= 0, `③ B 가 돌아오면 다시 "들어와 있음" (${w}ms)`);
 
-    // 9. 다른 주소로 가기 → 나감, 뒤로 가기로 돌아오면 → 들어옴
+    // 9. 다른 주소로 가기 → 나가 있음, 뒤로 가기로 돌아오면 → 들어옴
     await b3.send('Page.navigate', { url: 'about:blank' });
     w = await a.until(`${personState('시험B')}==='off'`, 15000);
-    ok(w >= 0, `③ B 가 다른 주소로 가면 "나감" (${w}ms)`, await a.js(personState('시험B')));
+    ok(w >= 0, `③ B 가 다른 주소로 가면 "나가 있음" (${w}ms)`, await a.js(personState('시험B')));
     const hist = (await b3.send('Page.getNavigationHistory')).result;
     await b3.send('Page.navigateToHistoryEntry', { entryId: hist.entries[hist.currentIndex - 1].id });
     w = await a.until(`${personState('시험B')}==='on'`, 15000);
@@ -255,8 +279,8 @@ async function main() {
     const h2 = (await b3.send('Page.getNavigationHistory')).result;
     await b3.send('Page.navigateToHistoryEntry', { entryId: h2.entries[h2.currentIndex - 1].id });
     w = await a.until(`${personState('시험B')}==='off'`, 15000);
-    ok(w >= 0, `③ B 가 뒤로 가기로 방 페이지를 떠나면 "나감" (${w}ms)`);
-    await a.shot('2-A-B나감');
+    ok(w >= 0, `③ B 가 뒤로 가기로 방 페이지를 떠나면 "나가 있음" (${w}ms)`);
+    await a.shot('2-A-B나가있음');
     await b3.close();
 
     // 11. 잘못된 입력과 실패
