@@ -6,6 +6,12 @@
 //   members/{uid}/name 별명
 //   online/{uid}/{연결} 열려 있는 탭마다 하나 (탭을 닫으면 서버가 지운다)
 //   messages/{번호}     { uid, name, text, at(서버 시각) }
+//   state/quiz         지금 문제 { id, by, byName, cho(초성), len, hash, at, solved?, stopped? }
+//   state/scores/{uid} 맞힌 개수
+//
+// 초성 퀴즈의 정답 낱말은 state 에 그대로 넣지 않는다 (방 사람 누구나 state 를 읽을 수 있으므로).
+// 대신 "방 코드/문제 번호/낱말" 을 SHA-256 으로 바꾼 값(hash)만 넣고, 답을 쓴 사람의 화면이
+// 같은 방법으로 바꿔서 같은지 비교한다. 맞으면 transaction 으로 "맞힘 + 점수 1" 을 한 번에 적는다.
 //
 // "화면에는 서버가 받아 준 값만 보인다":
 //   Firebase 는 내가 쓴 값을 서버 대답 전에 먼저 알려 준다. 그래서 내가 쓴 값은
@@ -15,7 +21,7 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.7.0/firebas
 import { getAuth, onAuthStateChanged, signInAnonymously } from 'https://www.gstatic.com/firebasejs/12.7.0/firebase-auth.js';
 import {
   getDatabase, ref, get, set, push, onValue, onChildAdded, onChildChanged, onChildRemoved,
-  onDisconnect, serverTimestamp, query, limitToLast, goOffline, goOnline,
+  onDisconnect, serverTimestamp, query, limitToLast, goOffline, goOnline, runTransaction,
 } from 'https://www.gstatic.com/firebasejs/12.7.0/firebase-database.js';
 
 // 공개해도 되는 Firebase 이름표 (선생님이 우리 반에 만들어 준 프로젝트)
@@ -38,6 +44,23 @@ const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const CODE_RE = /^[A-Z0-9]{4}$/;
 export const NAME_MAX = 10;
 export const TEXT_MAX = 200;
+export const WORD_RE = /^[가-힣]{2,10}$/;   // 문제 낱말: 한글 2~10글자
+
+// 초성 뽑기: 사과 → ㅅㄱ
+const CHO = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ';
+export function chosung(word) {
+  return [...word].map((ch) => {
+    const c = ch.charCodeAt(0) - 0xAC00;
+    return c >= 0 && c < 11172 ? CHO[Math.floor(c / 588)] : ch;
+  }).join('');
+}
+export const cleanWord = (t) => String(t).replace(/\s+/g, '');
+
+async function hashOf(code, quizId, word) {
+  const bytes = new TextEncoder().encode(`${APP_ID}/${code}/${quizId}/${word}`);
+  const h = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -106,13 +129,15 @@ export async function joinRoom(code, name) {
 }
 
 // ── 방 보기: 사람·접속·대화를 받아서 화면 쪽 함수로 넘긴다 ──
-// on.people([{uid, name, online, me}])  on.messages([{id, uid, name, text, at, me}])  on.error(e)
+// on.people([{uid, name, online, me}])  on.messages([{id, uid, name, text, at, me}])
+// on.state({quiz, scores})  on.error(e)
 export function watchRoom(on) {
   const code = room;
   const stops = [];
   const pending = new Set();   // 서버 대답을 아직 못 받은 내 값 (연결 번호·메시지 번호)
   let members = {};
   let online = {};
+  let state = null;            // 서버가 준 state (문제·점수)
   const msgs = new Map();
 
   const fail = (e) => on.error(e);
@@ -135,6 +160,14 @@ export function watchRoom(on) {
 
   stops.push(onValue(roomRef(code, 'members'), (s) => { members = s.val() || {}; sendPeople(); }, fail));
   stops.push(onValue(roomRef(code, 'online'), (s) => { online = s.val() || {}; sendPeople(); }, fail));
+
+  // state 는 transaction(applyLocally:false)으로만 바꾸므로, 여기로 오는 값은 서버가 받아 준 값이다
+  const sendState = () => {
+    const quiz = state && state.quiz ? { ...state.quiz } : null;
+    if (quiz) delete quiz.hash;
+    on.state({ quiz, scores: (state && state.scores) || {} });
+  };
+  stops.push(onValue(roomRef(code, 'state'), (s) => { state = s.val(); sendState(); }, fail));
 
   const q = query(roomRef(code, 'messages'), limitToLast(200));
   stops.push(onChildAdded(q, (s) => { msgs.set(s.key, s.val()); sendMessages(); }, fail));
@@ -171,7 +204,68 @@ export function watchRoom(on) {
     }
   };
 
-  return { send, stop: () => stops.forEach((f) => f()) };
+  const isOnline = (uid) => Object.keys(online[uid] || {}).length > 0;
+  const openQuiz = (qz) => qz && !qz.solved && !qz.stopped;
+  const quizNow = () => (state && state.quiz) || null;
+
+  // ── 문제 내기: 아직 안 풀린 남의 문제가 있으면 못 낸다 (그 사람이 나갔으면 낼 수 있다) ──
+  const postQuiz = async (word) => {
+    const id = push(roomRef(code, 'state')).key;   // 문제 번호만 만든다 (아무것도 쓰지 않음)
+    const quiz = { id, by: me, byName: myName, cho: chosung(word), len: word.length, hash: await hashOf(code, id, word), at: serverTimestamp() };
+    let blockedBy = '';
+    const res = await runTransaction(roomRef(code, 'state', 'quiz'), (cur) => {
+      if (openQuiz(cur) && cur.by !== me && isOnline(cur.by)) { blockedBy = cur.byName || ''; return; }
+      return quiz;
+    }, { applyLocally: false });
+    if (!res.committed) {
+      const err = new Error(`${blockedBy} 님의 문제가 아직 안 풀렸어요. 풀리면 새 문제를 낼 수 있어요.`);
+      err.code = 'quiz-busy';
+      throw err;
+    }
+    try { localStorage.setItem('week08-quiz-' + id, word); } catch {}
+  };
+
+  // ── 내 문제 그만두기 (정답을 공개한다) ──
+  const stopQuiz = async () => {
+    const cur = quizNow();
+    if (!openQuiz(cur) || cur.by !== me) return;
+    let word = null;
+    try { word = localStorage.getItem('week08-quiz-' + cur.id); } catch {}
+    const res = await runTransaction(roomRef(code, 'state', 'quiz'), (q) => {
+      if (!q || q.id !== cur.id || !openQuiz(q)) return;
+      q.stopped = { word, at: serverTimestamp() };
+      return q;
+    }, { applyLocally: false });
+    if (!res.committed) throw new Error('그만둘 수 없어요. 이미 누가 맞혔거나 새 문제가 나왔어요.');
+  };
+
+  // 지금 문제의 답과 같은지 (문제 번호와 함께 hash 를 비교)
+  const matches = async (qz, text) => {
+    const w = cleanWord(text);
+    return !!qz && w.length === qz.len && WORD_RE.test(w) && (await hashOf(code, qz.id, w)) === qz.hash;
+  };
+  // 문제 낸 사람이 자기 답을 대화창에 쓰려는지
+  const isMyOwnAnswer = async (text) => {
+    const qz = quizNow();
+    return openQuiz(qz) && qz.by === me && matches(qz, text);
+  };
+
+  // ── 답 확인: 맞으면 "맞힘 + 점수 1" 을 한 번에 적는다. 먼저 맞힌 한 사람만 된다 ──
+  const tryAnswer = async (text) => {
+    const qz = quizNow();
+    if (!openQuiz(qz) || qz.by === me || !(await matches(qz, text))) return false;
+    const word = cleanWord(text);
+    const res = await runTransaction(roomRef(code, 'state'), (st) => {
+      if (!st || !st.quiz || st.quiz.id !== qz.id || !openQuiz(st.quiz) || st.quiz.by === me) return;
+      st.quiz.solved = { uid: me, name: myName, word, at: serverTimestamp() };
+      st.scores = st.scores || {};
+      st.scores[me] = (Number(st.scores[me]) || 0) + 1;
+      return st;
+    }, { applyLocally: false });
+    return res.committed;
+  };
+
+  return { send, postQuiz, stopQuiz, tryAnswer, isMyOwnAnswer, stop: () => stops.forEach((f) => f()) };
 }
 
 // ── 페이지를 떠나면 곧바로 연결을 끊는다 (서버가 접속 칸을 바로 지우게) ──

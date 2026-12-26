@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>채팅방</title>
+<title>초성 퀴즈 채팅방</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: system-ui, "Malgun Gothic", sans-serif; background: #eef2f7; color: #1d2433; }
@@ -43,12 +43,22 @@
   .msg.mine .bubble { background: #3b6fd8; color: #fff; }
   .empty { color: #8a94a6; text-align: center; margin: auto; }
   #sendForm { display: flex; gap: 8px; margin-top: 10px; }
+  .score { font-size: .8rem; font-weight: bold; color: #b45309; background: #fef3c7; border-radius: 10px; padding: 1px 7px; white-space: nowrap; }
+
+  #quiz { text-align: center; }
+  #quizCho { font-size: 3.4rem; font-weight: 800; letter-spacing: .25em; margin: 6px 0; color: #1d2433; min-height: 1.2em; word-break: keep-all; }
+  #quizCho.none { font-size: 1rem; font-weight: normal; letter-spacing: 0; color: #8a94a6; }
+  #quizInfo { color: #5b6780; font-size: .9rem; }
+  #quizBanner { display: none; margin: 10px auto 0; padding: 10px 14px; border-radius: 10px; font-weight: bold; background: #dcfce7; color: #166534; max-width: 420px; }
+  #quizBanner.stop { background: #eef2f7; color: #374151; }
+  #quizForm { display: flex; gap: 8px; justify-content: center; margin-top: 12px; flex-wrap: wrap; }
+  #word { width: 12em; }
   #text { flex: 1; }
 </style>
 </head>
 <body>
 <main>
-  <h1>💬 채팅방</h1>
+  <h1>🔤 초성 퀴즈 채팅방</h1>
   <div id="status">로그인하는 중…</div>
   <div id="error" role="alert"></div>
 
@@ -76,6 +86,17 @@
       <div>방 코드 <b id="roomCode"></b> · 내 별명 <span id="myName"></span></div>
       <button class="light" id="leaveBtn">다른 방으로</button>
     </div>
+    <div class="card" id="quiz">
+      <h2>🔤 지금 문제</h2>
+      <div id="quizCho" class="none">아직 문제가 없어요. 아래에서 낱말을 적어 문제를 내 보세요.</div>
+      <div id="quizInfo"></div>
+      <div id="quizBanner" role="status"></div>
+      <form id="quizForm">
+        <input id="word" maxlength="10" autocomplete="off" placeholder="낱말 (한글 2~10글자)">
+        <button id="quizBtn" type="submit">문제 내기</button>
+        <button id="stopBtn" type="button" class="light hidden">내 문제 그만두기 (정답 공개)</button>
+      </form>
+    </div>
     <div class="layout">
       <div class="card">
         <h2>③ 방에 있는 사람</h2>
@@ -85,7 +106,7 @@
         <h2>④ 대화</h2>
         <div id="messages"><div class="empty">아직 대화가 없어요.</div></div>
         <form id="sendForm">
-          <input id="text" maxlength="200" autocomplete="off" placeholder="할 말을 쓰세요 (200글자까지)">
+          <input id="text" maxlength="200" autocomplete="off" placeholder="답이나 할 말을 쓰세요 (200글자까지)">
           <button id="sendBtn" type="submit">보내기</button>
         </form>
       </div>
@@ -94,7 +115,7 @@
 </main>
 
 <script type="module">
-  import { start, createRoom, joinRoom, myNameIn, watchRoom, errorText, CODE_RE, NAME_MAX, TEXT_MAX } from './realtime.js';
+  import { start, createRoom, joinRoom, myNameIn, watchRoom, errorText, myUid, CODE_RE, NAME_MAX, TEXT_MAX, WORD_RE, cleanWord } from './realtime.js';
 
   const $ = (id) => document.getElementById(id);
   const NAME_KEY = 'week08-chat-name';
@@ -120,23 +141,29 @@
     $('myName').textContent = name;
     $('status').textContent = '방에 들어왔어요.';
     room = watchRoom({
-      people: drawPeople,
+      people: (list) => { people = list; drawPeople(); },
       messages: drawMessages,
+      state: drawState,
       error: showError,
     });
     $('text').focus();
   }
 
-  function drawPeople(list) {
+  let people = [];
+  let scores = {};
+  let quiz = null;
+
+  function drawPeople() {
     const ul = $('people');
-    ul.replaceChildren(...list.map((p) => {
+    ul.replaceChildren(...people.map((p) => {
       const li = document.createElement('li');
       li.className = p.online ? 'on' : 'off';
       li.dataset.uid = p.uid;
       const dot = document.createElement('span'); dot.className = 'dot';
       const nm = document.createElement('span'); nm.className = 'pname'; nm.textContent = p.name + (p.me ? ' (나)' : '');
       const st = document.createElement('span'); st.className = 'state'; st.textContent = p.online ? '들어와 있음' : '나감';
-      li.append(dot, nm, st);
+      const sc = document.createElement('span'); sc.className = 'score'; sc.textContent = (Number(scores[p.uid]) || 0) + '점';
+      li.append(dot, nm, sc, st);
       return li;
     }));
   }
@@ -157,6 +184,61 @@
     }));
     if (nearBottom || list[list.length - 1].me) box.scrollTop = box.scrollHeight;
   }
+
+  // 지금 문제와 점수 (서버가 준 state)
+  let lastBannerKey = '';
+  function drawState(st) {
+    quiz = st.quiz;
+    scores = st.scores || {};
+    drawPeople();
+    const cho = $('quizCho'), info = $('quizInfo'), banner = $('quizBanner');
+    const mine = quiz && quiz.by === myUid();
+    const open = quiz && !quiz.solved && !quiz.stopped;
+    if (!quiz) {
+      cho.className = 'none';
+      cho.textContent = '아직 문제가 없어요. 아래에서 낱말을 적어 문제를 내 보세요.';
+      info.textContent = '';
+    } else {
+      cho.className = '';
+      cho.textContent = quiz.cho;
+      info.textContent = `${quiz.byName}${mine ? ' (나)' : ''} 님이 낸 문제 · ${quiz.len}글자` +
+        (open ? (mine ? ' · 내가 낸 문제는 맞힐 수 없어요' : ' · 대화창에 답을 써 보세요') : '');
+    }
+    banner.style.display = 'none';
+    banner.className = '';
+    if (quiz && quiz.solved) {
+      banner.textContent = `🎉 ${quiz.solved.name} 님이 맞혔습니다! (정답: ${quiz.solved.word})`;
+      banner.style.display = 'block';
+    } else if (quiz && quiz.stopped) {
+      banner.className = 'stop';
+      banner.textContent = `${quiz.byName} 님이 문제를 그만뒀어요.` + (quiz.stopped.word ? ` (정답: ${quiz.stopped.word})` : '');
+      banner.style.display = 'block';
+    }
+    $('stopBtn').classList.toggle('hidden', !(open && mine));
+    if (quiz && quiz.solved) {
+      const key = quiz.id;
+      if (key !== lastBannerKey) { lastBannerKey = key; banner.animate?.([{ transform: 'scale(.9)' }, { transform: 'scale(1)' }], { duration: 250 }); }
+    }
+  }
+
+  // 문제 내기
+  $('quizForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    clearError();
+    const word = cleanWord($('word').value);
+    if (!WORD_RE.test(word)) return showError('문제 낱말은 띄어쓰기 없이 한글 2~10글자로 적어 주세요. (예: 사과)');
+    $('quizBtn').disabled = true;
+    try {
+      await room.postQuiz(word);
+      $('word').value = '';
+    } catch (e) { showError(e); }
+    $('quizBtn').disabled = false;
+  });
+
+  $('stopBtn').addEventListener('click', async () => {
+    clearError();
+    try { await room.stopQuiz(); } catch (e) { showError(e); }
+  });
 
   // ① 방 만들기
   $('createBtn').addEventListener('click', async () => {
@@ -199,13 +281,18 @@
     if (!text) return;
     if (text.length > TEXT_MAX) return showError(`한 번에 ${TEXT_MAX}글자까지 보낼 수 있어요.`);
     clearError();
+    // 문제 낸 사람이 정답을 대화창에 쓰면 답이 새니까 보내지 않는다
+    if (await room.isMyOwnAnswer(text)) return showError('내가 낸 문제의 정답은 대화창에 쓸 수 없어요. 내 문제는 맞힐 수 없어요.');
     $('text').value = '';
     try {
       await room.send(text);
     } catch (e) {
       $('text').value = text;   // 못 보낸 말은 돌려 놓는다
-      showError(e);
+      return showError(e);
     }
+    try {
+      await room.tryAnswer(text);   // 맞으면 state 가 바뀌어 모두의 화면에 "맞혔습니다" 가 뜬다
+    } catch (e) { showError(e); }
   });
 
   $('leaveBtn').addEventListener('click', () => location.replace(location.pathname));

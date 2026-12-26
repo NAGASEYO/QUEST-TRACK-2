@@ -20,7 +20,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEEK = path.dirname(HERE);
 const SHOTS = path.join(HERE, 'shots');
 const PORT = 8808;
-const BASE = `http://localhost:${PORT}/`;
+// 주소를 붙이면 그 주소(예: GitHub Pages)에서 확인한다:  node check/check.mjs https://nagaseyo.github.io/QUEST-TRACK-2/week-08/
+const BASE = process.argv[2] || `http://localhost:${PORT}/`;
 const BROWSERS = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
   'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
@@ -66,13 +67,14 @@ class Browser {
     const t = await (await fetch(`http://127.0.0.1:${this.port}/json/new?${encodeURIComponent(url)}`, { method: 'PUT' })).json();
     const tab = new Tab(this, t);
     await tab.connect();
+    await tab.send('Runtime.enable');
     return tab;
   }
   close() { try { this.proc.kill(); } catch {} }
 }
 
 class Tab {
-  constructor(browser, t) { this.b = browser; this.id = t.id; this.ws = t.webSocketDebuggerUrl; this.n = 0; this.wait = new Map(); }
+  constructor(browser, t) { this.b = browser; this.id = t.id; this.ws = t.webSocketDebuggerUrl; this.n = 0; this.wait = new Map(); this.errs = []; }
   connect() {
     return new Promise((resolve, reject) => {
       this.sock = new WebSocket(this.ws);
@@ -81,6 +83,9 @@ class Tab {
       this.sock.onmessage = (ev) => {
         const m = JSON.parse(ev.data);
         if (m.id && this.wait.has(m.id)) { this.wait.get(m.id)(m); this.wait.delete(m.id); }
+        // 페이지에서 난 오류를 모아 둔다 (실패했을 때 까닭을 보려고)
+        if (m.method === 'Runtime.exceptionThrown') this.errs.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+        if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') this.errs.push(m.params.args.map((a) => a.description || a.value).join(' '));
       };
     });
   }
@@ -115,12 +120,15 @@ class Tab {
 }
 
 // 페이지 안에서 쓰는 짧은 식들
-const text = (id) => `(document.getElementById(${JSON.stringify(id)})||{}).textContent||''`;
+const text = (id) => `((document.getElementById(${JSON.stringify(id)})||{}).textContent||'')`;
 const visible = (id) => `!document.getElementById(${JSON.stringify(id)}).classList.contains('hidden')`;
 const personState = (name) => `(()=>{const li=[...document.querySelectorAll('#people li')].find(l=>l.querySelector('.pname').textContent.replace(' (나)','')===${JSON.stringify(name)});return li?li.className:'없음'})()`;
 const fill = (code, name) => `(()=>{const c=document.getElementById('code'),n=document.getElementById('name');c.value=${JSON.stringify(code)};n.value=${JSON.stringify(name)};document.getElementById('joinForm').requestSubmit();return true})()`;
 const say = (t) => `(()=>{document.getElementById('text').value=${JSON.stringify(t)};document.getElementById('sendForm').requestSubmit();return true})()`;
 const hasMsg = (t) => `[...document.querySelectorAll('#messages .msg')].some(m=>m.querySelector('.bubble').textContent===${JSON.stringify(t)})`;
+const personScore = (name) => `(()=>{const li=[...document.querySelectorAll('#people li')].find(l=>l.querySelector('.pname').textContent.replace(' (나)','')===${JSON.stringify(name)});return li?li.querySelector('.score').textContent:'없음'})()`;
+const postQuiz = (w) => `(()=>{document.getElementById('word').value=${JSON.stringify(w)};document.getElementById('quizForm').requestSubmit();return true})()`;
+const serverQuiz = (code) => `(async()=>{const {getApp}=await import('https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js');const d=await import('https://www.gstatic.com/firebasejs/12.7.0/firebase-database.js');const s=await d.get(d.ref(d.getDatabase(getApp()),'apps/nagaseyo/rooms/${code}/state/quiz'));return JSON.stringify(s.val())})()`;
 const msgWho = (t) => `(()=>{const m=[...document.querySelectorAll('#messages .msg')].find(m=>m.querySelector('.bubble').textContent===${JSON.stringify(t)});return m?m.querySelector('.who').textContent:''})()`;
 
 async function main() {
@@ -168,6 +176,46 @@ async function main() {
     await b.js(say(m2));
     ok(await a.until(hasMsg(m2)) >= 0, '④ B 가 보낸 말이 A 화면에 뜬다');
     await a.shot('1-A-대화'); await b.shot('1-B-대화');
+
+    // ── 초성 퀴즈 ──
+    await a.js(postQuiz('사과'));
+    ok(await a.until(`${text('quizCho')}==='ㅅㄱ'`) >= 0, '퀴즈: A 가 "사과" 를 내면 A 화면에 초성 ㅅㄱ', await a.js(text('quizCho')) + ' ' + await a.js(text('error')));
+    ok(await b.until(`${text('quizCho')}==='ㅅㄱ'`) >= 0, '퀴즈: B 화면에도 초성 ㅅㄱ 이 크게 보인다', await b.js(text('quizCho')));
+    const sq = await a.js(serverQuiz(code));
+    ok(sq && !sq.includes('사과') && sq.includes('ㅅㄱ'), '퀴즈: 서버 state 에는 정답 낱말이 그대로 들어 있지 않다', sq);
+    await a.js(say('사과'));
+    ok(await a.until(`/정답은 대화창에 쓸 수 없어요/.test(${text('error')})`, 5000) >= 0, '퀴즈: 문제 낸 A 가 정답을 쓰면 보내지 않고 오류 글', await a.js(text('error')));
+    await sleep(1500);
+    ok(!(await b.js(hasMsg('사과'))), '퀴즈: 그 말은 B 화면에 뜨지 않는다 (답이 새지 않음)');
+    await b.js(say('수건'));
+    await b.until(hasMsg('수건'));
+    await sleep(1500);
+    ok(!(await a.js(`/맞혔습니다/.test(${text('quizBanner')})`)), '퀴즈: 틀린 답(수건)은 맞힌 것이 아니다');
+    await b.js(say('사 과'));
+    let wq = await a.until(`/시험B 님이 맞혔습니다/.test(${text('quizBanner')})`);
+    ok(wq >= 0, `퀴즈: B 가 맞히면 A 화면에 "시험B 님이 맞혔습니다" (${wq}ms)`, await a.js(text('quizBanner')) + ' / B 오류: ' + await b.js(text('error')));
+    ok(await b.until(`/시험B 님이 맞혔습니다/.test(${text('quizBanner')})`) >= 0, '퀴즈: B 화면에도 "맞혔습니다"');
+    ok(await a.until(`${personScore('시험B')}==='1점'`) >= 0 && await a.js(personScore('시험A')) === '0점', '퀴즈: 맞힌 B 만 1점, A 는 0점', await a.js(personScore('시험B')) + ' / ' + await a.js(personScore('시험A')));
+    await a.shot('4-A-맞힘'); await b.shot('4-B-맞힘');
+    await b.js(say('사과'));
+    await sleep(2000);
+    ok(await a.js(personScore('시험B')) === '1점', '퀴즈: 이미 풀린 문제를 또 써도 점수가 더 오르지 않는다', await a.js(personScore('시험B')));
+
+    await b.js(postQuiz('바나나'));
+    ok(await a.until(`${text('quizCho')}==='ㅂㄴㄴ'`) >= 0, '퀴즈: 누구나 문제를 낼 수 있다 (B 가 낸 바나나 → ㅂㄴㄴ)', await a.js(text('quizCho')) + ' ' + await b.js(text('error')));
+    await a.js(postQuiz('포도'));
+    ok(await a.until(`/아직 안 풀렸어요/.test(${text('error')})`, 8000) >= 0, '퀴즈: 남의 문제가 안 풀렸을 때 새 문제를 내면 오류 글', await a.js(text('error')));
+    ok(await a.js(text('quizCho')) === 'ㅂㄴㄴ', '퀴즈: 그때 문제는 바뀌지 않는다');
+    await a.js(postQuiz('apple'));
+    ok(/한글 2~10글자/.test(await a.js(text('error'))), '퀴즈: 한글이 아닌 낱말이면 오류 글', await a.js(text('error')));
+    await a.js(say('바나나'));
+    ok(await b.until(`/시험A 님이 맞혔습니다/.test(${text('quizBanner')})`) >= 0, '퀴즈: A 가 바나나를 맞히면 "시험A 님이 맞혔습니다"', await b.js(text('quizBanner')));
+    ok(await b.until(`${personScore('시험A')}==='1점'`) >= 0, '퀴즈: A 점수 1점', await b.js(personScore('시험A')));
+
+    await a.js(postQuiz('기차'));
+    await a.until(`${text('quizCho')}==='ㄱㅊ'`);
+    await a.js(`document.getElementById('stopBtn').click(),true`);
+    ok(await b.until(`${text('quizBanner')}.includes('그만뒀어요. (정답: 기차)')`) >= 0, '퀴즈: 낸 사람이 그만두면 모두에게 정답이 공개된다', await b.js(text('quizBanner')));
 
     // 6. 같은 사람이 탭 두 개 → 하나만 닫기
     const b2 = await B.tab(BASE + '#' + code);
