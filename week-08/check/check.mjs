@@ -177,6 +177,32 @@ async function main() {
     ok(await a.until(hasMsg(m2)) >= 0, '④ B 가 보낸 말이 A 화면에 뜬다');
     await a.shot('1-A-대화'); await b.shot('1-B-대화');
 
+    // ── 같은 순간에 보낸 말의 순서 ──
+    //   A 와 B 가 동시에 다섯 번씩 보낸 뒤, A·B·새로 연 화면의 말 순서와 시각을
+    //   서버에 적힌 값(보낸 시각 at, 같으면 메시지 번호 순)과 비교한다
+    const domList = `JSON.stringify([...document.querySelectorAll('#messages .msg')].map(m=>[m.dataset.id, Number(m.dataset.at)]))`;
+    const serverList = `(async()=>{const {getApp}=await import('https://www.gstatic.com/firebasejs/12.7.0/firebase-app.js');const d=await import('https://www.gstatic.com/firebasejs/12.7.0/firebase-database.js');const s=await d.get(d.ref(d.getDatabase(getApp()),'apps/nagaseyo/rooms/${code}/messages'));const v=s.val()||{};return JSON.stringify(Object.keys(v).map(k=>[k,v[k].at]).sort((x,y)=>(x[1]-y[1])||(x[0]<y[0]?-1:1)))})()`;
+    const same = [];
+    for (let i = 1; i <= 5; i++) {
+      await Promise.all([a.js(say('A동시' + i)), b.js(say('B동시' + i))]);
+      same.push('A동시' + i, 'B동시' + i);
+    }
+    const allThere = `[${same.map((t) => JSON.stringify(t)).join(',')}].every(t=>[...document.querySelectorAll('#messages .bubble')].some(b=>b.textContent===t))`;
+    ok(await a.until(allThere) >= 0 && await b.until(allThere) >= 0, '동시에 보낸 말 10개가 A·B 화면에 모두 뜬다');
+    await sleep(1500);
+    const obs = await A.tab(BASE + '#' + code);   // 새로 연 화면 (처음부터 다시 그린 순서)
+    await obs.until(allThere, 20000);
+    const srv = await a.js(serverList);
+    const [la, lb, lo] = [await a.js(domList), await b.js(domList), await obs.js(domList)];
+    const srvAt = JSON.parse(srv);
+    const sameAts = srvAt.filter((x, i) => i && x[1] === srvAt[i - 1][1]).length;
+    console.log(`     (서버 시각이 바로 앞 말과 똑같은 말: ${sameAts}개)`);
+    ok(la === srv, 'A 화면의 말 순서와 시각이 서버 값(보낸 시각 순)과 같다', `A ${la}\n서버 ${srv}`);
+    ok(lb === srv, 'B 화면의 말 순서와 시각이 서버 값과 같다', `B ${lb}\n서버 ${srv}`);
+    ok(lo === srv, '새로 연 화면의 말 순서와 시각도 서버 값과 같다', `새 화면 ${lo}\n서버 ${srv}`);
+    await obs.close();
+    await a.shot('5-A-동시'); await b.shot('5-B-동시');
+
     // ── 초성 퀴즈 ──
     await a.js(postQuiz('사과'));
     ok(await a.until(`${text('quizCho')}==='ㅅㄱ'`) >= 0, '퀴즈: A 가 "사과" 를 내면 A 화면에 초성 ㅅㄱ', await a.js(text('quizCho')) + ' ' + await a.js(text('error')));
